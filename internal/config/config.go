@@ -115,12 +115,20 @@ func (s *Source) MemberSpec(i int) HTMLListSpec {
 	if member.DateFormat != "" {
 		result.DateFormat = member.DateFormat
 	}
+	// member.Link, if present, replaces the whole default link. Clone the
+	// chosen LinkSpec so normalizeSpec never mutates the shared member_defaults
+	// or member structs.
 	if member.Link != nil {
-		result.Link = member.Link
+		clone := *member.Link
+		result.Link = &clone
+	} else if result.Link != nil {
+		clone := *result.Link
+		result.Link = &clone
 	}
-	// Note: MaxPages and MinItems are NOT overridden from raw members;
-	// defaults are applied to MemberDefaults only. MaxPages and MinItems
-	// of 0 in a member means "use the default", so zero is the sentinel.
+	// MaxPages/MinItems use zero-as-sentinel: 0 in a member means "use the
+	// default". They are not pre-defaulted on member_defaults or members;
+	// normalizeSpec clamps the merged result below. This makes the merge work
+	// the same whether or not a member_defaults block is present.
 	if member.MaxPages != 0 {
 		result.MaxPages = member.MaxPages
 	}
@@ -128,7 +136,24 @@ func (s *Source) MemberSpec(i int) HTMLListSpec {
 		result.MinItems = member.MinItems
 	}
 
+	normalizeSpec(&result)
 	return result
+}
+
+// normalizeSpec clamps an HTMLListSpec to its defaults. Safe to call post-merge:
+// 0 pages / 0 min-items are never meaningful, and an empty link attr always
+// means "href". It mutates spec.Link in place — callers that share the LinkSpec
+// pointer must clone it first.
+func normalizeSpec(spec *HTMLListSpec) {
+	if spec.MaxPages < 1 {
+		spec.MaxPages = 1
+	}
+	if spec.MinItems < 1 {
+		spec.MinItems = 1
+	}
+	if spec.Link != nil && spec.Link.Attr == "" {
+		spec.Link.Attr = "href"
+	}
 }
 
 // Load reads a YAML config file at path, applies defaults, and validates it.
@@ -157,46 +182,18 @@ func Load(path string) (*Config, error) {
 // tests that need to parse config from strings without going through Load.
 func ApplyDefaultsForTest(cfg *Config) { applyDefaults(cfg) }
 
-// applyDefaults fills in default values for fields that have a defined default
-// when left unset (zero value). It is called after parsing, before validation.
+// applyDefaults fills in default values after parsing, before validation.
+//
+// For html_list sources the inline fetch spec is normalized in place. For
+// composite sources the raw member_defaults and members are left untouched —
+// MemberSpec normalizes each effective spec post-merge, so a missing
+// member_defaults block is fine.
 func applyDefaults(cfg *Config) {
 	for i := range cfg.Sources {
 		src := &cfg.Sources[i]
-		switch src.Type {
-		case "html_list":
-			applyHTMLListDefaults(&src.HTMLListSpec)
-		case "composite":
-			if src.MemberDefaults != nil {
-				applyHTMLListDefaults(src.MemberDefaults)
-			}
-			// Individual members are kept raw; merging happens in MemberSpec.
-			// We do apply link attr default to per-member explicit links.
-			for j := range src.Members {
-				if src.Members[j].Link != nil {
-					applyLinkDefaults(src.Members[j].Link)
-				}
-			}
+		if src.Type == "html_list" {
+			normalizeSpec(&src.HTMLListSpec)
 		}
-	}
-}
-
-// applyHTMLListDefaults sets default values on an HTMLListSpec.
-func applyHTMLListDefaults(spec *HTMLListSpec) {
-	if spec.MaxPages == 0 {
-		spec.MaxPages = 1
-	}
-	if spec.MinItems == 0 {
-		spec.MinItems = 1
-	}
-	if spec.Link != nil {
-		applyLinkDefaults(spec.Link)
-	}
-}
-
-// applyLinkDefaults sets default values on a LinkSpec.
-func applyLinkDefaults(link *LinkSpec) {
-	if link.Attr == "" {
-		link.Attr = "href"
 	}
 }
 
@@ -265,14 +262,9 @@ func validateSource(i int, src Source, seen map[string]int) []error {
 				errs = append(errs, validateLinkSpec(src.Name, "member_defaults", src.MemberDefaults.Link)...)
 			}
 		}
-		// Validate each member's merged spec.
+		// Validate each member's effective (merged + normalized) spec.
 		for j := range src.Members {
-			merged := src.Members[j]
-			if src.MemberDefaults != nil {
-				// Use a temporary Source to get the merged spec.
-				tmp := Source{MemberDefaults: src.MemberDefaults, Members: src.Members}
-				merged = tmp.MemberSpec(j)
-			}
+			merged := src.MemberSpec(j)
 			prefix := fmt.Sprintf("member[%d]", j)
 			errs = append(errs, validateHTMLListSpec(src.Name, prefix, merged)...)
 		}

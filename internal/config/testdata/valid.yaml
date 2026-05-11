@@ -15,11 +15,8 @@ sources:
       title: "h3"
       date: "p:nth-of-type(1)"
       date_format: "2006.01.02"
-      max_pages: 1
-      min_items: 1
       link:
         selector: "a"
-        attr: "href"
         extract: "go_view\\((\\d+)\\)"
         template: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?pbancSn={1}"
     members:

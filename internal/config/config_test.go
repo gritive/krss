@@ -18,7 +18,10 @@ func loadFromString(t *testing.T, s string) (*config.Config, error) {
 	}
 	// Mirror what Load does after parse: apply defaults then validate.
 	config.ApplyDefaultsForTest(&cfg)
-	return &cfg, cfg.Validate()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
 }
 
 // TestLoad_ValidYAML checks that the testdata/valid.yaml loads successfully and
@@ -42,13 +45,19 @@ func TestLoad_ValidYAML(t *testing.T) {
 	require.NotNil(t, kstartup.MemberDefaults)
 	assert.Len(t, kstartup.Members, 2)
 
-	// Defaults applied to member_defaults.
-	assert.Equal(t, 1, kstartup.MemberDefaults.MaxPages)
-	assert.Equal(t, 1, kstartup.MemberDefaults.MinItems)
-
-	// link attr default applied.
+	// member_defaults is left raw — the YAML sets neither max_pages/min_items
+	// nor link.attr; defaulting happens in MemberSpec post-merge.
+	assert.Equal(t, 0, kstartup.MemberDefaults.MaxPages)
+	assert.Equal(t, 0, kstartup.MemberDefaults.MinItems)
 	require.NotNil(t, kstartup.MemberDefaults.Link)
-	assert.Equal(t, "href", kstartup.MemberDefaults.Link.Attr)
+	assert.Equal(t, "", kstartup.MemberDefaults.Link.Attr)
+
+	// The effective spec for a member has the defaults filled in.
+	km0 := kstartup.MemberSpec(0)
+	assert.Equal(t, 1, km0.MaxPages)
+	assert.Equal(t, 1, km0.MinItems)
+	require.NotNil(t, km0.Link)
+	assert.Equal(t, "href", km0.Link.Attr)
 
 	// tips — html_list
 	tips := cfg.Sources[1]
@@ -128,6 +137,48 @@ sources:
 	m1 := comp.MemberSpec(1)
 	assert.Equal(t, ".override-row", m1.Row)
 	assert.Equal(t, "h4", m1.Title)
+}
+
+// TestLoad_CompositeNoMemberDefaults checks that a composite source without a
+// member_defaults block still gets max_pages/min_items defaulted on each
+// member's effective spec.
+func TestLoad_CompositeNoMemberDefaults(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: comp
+    feed:
+      title: "Test"
+    type: composite
+    members:
+      - url: "https://example.com/a"
+        row: ".row"
+        title: "h3"
+      - url: "https://example.com/b"
+        row: ".row"
+        title: "h3"
+        link:
+          selector: "a"
+`
+	cfg, err := loadFromString(t, src)
+	require.NoError(t, err)
+
+	comp := cfg.Sources[0]
+	require.Nil(t, comp.MemberDefaults)
+
+	m0 := comp.MemberSpec(0)
+	assert.Equal(t, 1, m0.MaxPages)
+	assert.Equal(t, 1, m0.MinItems)
+
+	m1 := comp.MemberSpec(1)
+	assert.Equal(t, 1, m1.MaxPages)
+	assert.Equal(t, 1, m1.MinItems)
+	require.NotNil(t, m1.Link)
+	assert.Equal(t, "href", m1.Link.Attr) // link.attr defaulted post-merge
 }
 
 // TestLoad_FileNotFound checks that Load returns an error for a missing file.
