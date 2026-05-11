@@ -1,0 +1,322 @@
+package source
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/PuerkitoBio/goquery"
+	"github.com/gritive/krss/internal/config"
+	"github.com/gritive/krss/internal/model"
+)
+
+// kst is the Korea Standard Time zone (UTC+9).
+var kst = time.FixedZone("KST", 9*3600)
+
+// HTMLListSource scrapes a single HTML listing page and returns []model.Item.
+// It is constructed from a name and an already-normalized config.HTMLListSpec.
+type HTMLListSource struct {
+	name string
+	spec config.HTMLListSpec
+
+	// Injectable for testing.
+	Client      *http.Client
+	Logger      *slog.Logger
+	RetryBase   time.Duration // default ~1s
+}
+
+// NewHTMLListSource creates a new HTMLListSource with the given name and spec.
+func NewHTMLListSource(name string, spec config.HTMLListSpec) *HTMLListSource {
+	return &HTMLListSource{
+		name: name,
+		spec: spec,
+	}
+}
+
+// Name returns the configured source name.
+func (s *HTMLListSource) Name() string {
+	return s.name
+}
+
+// client returns the HTTP client to use, defaulting to a 30s-timeout client.
+func (s *HTMLListSource) client() *http.Client {
+	if s.Client != nil {
+		return s.Client
+	}
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
+// logger returns the logger to use, defaulting to slog.Default().
+func (s *HTMLListSource) logger() *slog.Logger {
+	if s.Logger != nil {
+		return s.Logger
+	}
+	return slog.Default()
+}
+
+// retryBase returns the retry backoff base duration, defaulting to 1s.
+func (s *HTMLListSource) retryBase() time.Duration {
+	if s.RetryBase > 0 {
+		return s.RetryBase
+	}
+	return time.Second
+}
+
+// Fetch fetches all items by scraping up to spec.MaxPages pages.
+func (s *HTMLListSource) Fetch(ctx context.Context) ([]model.Item, error) {
+	spec := s.spec
+
+	// Compile the extract regexp once (outside row loop).
+	var extractRe *regexp.Regexp
+	if spec.Link != nil && spec.Link.Extract != "" {
+		var err error
+		extractRe, err = regexp.Compile(spec.Link.Extract)
+		if err != nil {
+			return nil, fmt.Errorf("source %q: link extract regexp %q: %w", s.name, spec.Link.Extract, err)
+		}
+	}
+
+	var allItems []model.Item
+	seen := make(map[string]struct{}) // for dedup by GUID
+
+	for p := 1; p <= spec.MaxPages; p++ {
+		pageURL, err := buildPageURL(spec.URL, p)
+		if err != nil {
+			return nil, fmt.Errorf("source %q: build page URL for page %d: %w", s.name, p, err)
+		}
+
+		body, err := s.fetchPage(ctx, pageURL)
+		if err != nil {
+			return nil, err
+		}
+
+		items, err := s.parseItems(body, pageURL, extractRe)
+		body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("source %q: parse page %d: %w", s.name, p, err)
+		}
+
+		for _, item := range items {
+			if _, dup := seen[item.GUID]; dup {
+				continue
+			}
+			seen[item.GUID] = struct{}{}
+			allItems = append(allItems, item)
+		}
+	}
+
+	if len(allItems) < spec.MinItems {
+		return nil, fmt.Errorf(
+			"source %q: scraped %d items, want >= %d (row selector %q matched too few — site markup may have changed)",
+			s.name, len(allItems), spec.MinItems, spec.Row,
+		)
+	}
+
+	return allItems, nil
+}
+
+// buildPageURL returns the URL for the given page number.
+// For p == 1, it returns the URL as-is.
+// For p > 1, it sets/replaces the "page" query parameter.
+func buildPageURL(rawURL string, p int) (string, error) {
+	if p == 1 {
+		return rawURL, nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	q := u.Query()
+	q.Set("page", fmt.Sprintf("%d", p))
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
+// fetchPage performs an HTTP GET with retry and returns the response body.
+// The caller is responsible for closing the returned ReadCloser.
+func (s *HTMLListSource) fetchPage(ctx context.Context, pageURL string) (io.ReadCloser, error) {
+	const maxAttempts = 3
+	base := s.retryBase()
+
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			backoff := base * time.Duration(1<<uint(attempt-1)) // base, 2*base
+			select {
+			case <-ctx.Done():
+				return nil, fmt.Errorf("source %q: %w", s.name, ctx.Err())
+			case <-time.After(backoff):
+			}
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("source %q: build request: %w", s.name, err)
+		}
+		req.Header.Set("User-Agent", "krss/1.0 (+https://github.com/gritive/krss)")
+
+		resp, err := s.client().Do(req)
+		if err != nil {
+			lastErr = err
+			continue // retry on network/timeout error
+		}
+
+		if resp.StatusCode >= 500 {
+			// Read and discard body before retry to allow connection reuse.
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %d from %s", resp.StatusCode, pageURL)
+			continue // retry on 5xx
+		}
+
+		if resp.StatusCode >= 400 {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			return nil, fmt.Errorf("source %q: HTTP %d from %s", s.name, resp.StatusCode, pageURL)
+		}
+
+		return resp.Body, nil
+	}
+
+	return nil, fmt.Errorf("source %q: all %d attempts failed for %s: %w", s.name, maxAttempts, pageURL, lastErr)
+}
+
+// parseItems parses the HTML body and extracts items per the spec.
+// extractRe is the pre-compiled extract regexp (may be nil).
+// pageURLStr is the raw page URL string used for resolving relative links.
+func (s *HTMLListSource) parseItems(body io.Reader, pageURLStr string, extractRe *regexp.Regexp) ([]model.Item, error) {
+	spec := s.spec
+	log := s.logger()
+
+	pageURL, err := url.Parse(pageURLStr)
+	if err != nil {
+		return nil, fmt.Errorf("parse page URL %q: %w", pageURLStr, err)
+	}
+
+	doc, err := goquery.NewDocumentFromReader(body)
+	if err != nil {
+		return nil, fmt.Errorf("parse HTML: %w", err)
+	}
+
+	var items []model.Item
+
+	doc.Find(spec.Row).Each(func(_ int, row *goquery.Selection) {
+		// --- Title ---
+		title := strings.TrimSpace(row.Find(spec.Title).First().Text())
+		if title == "" {
+			log.Warn("row missing title", "source", s.name)
+			return
+		}
+
+		// --- Link ---
+		var linkNode *goquery.Selection
+		if spec.Link != nil && spec.Link.Selector != "" {
+			linkNode = row.Find(spec.Link.Selector).First()
+		} else {
+			linkNode = row
+		}
+
+		attr := "href"
+		if spec.Link != nil && spec.Link.Attr != "" {
+			attr = spec.Link.Attr
+		}
+
+		raw := linkNode.AttrOr(attr, "")
+		if raw == "" {
+			log.Warn("row missing link", "source", s.name, "title", title)
+			return
+		}
+
+		var detailURL string
+		if extractRe != nil {
+			matches := extractRe.FindStringSubmatch(raw)
+			if matches == nil {
+				log.Warn("link did not match extract pattern", "source", s.name, "raw", raw, "pattern", spec.Link.Extract)
+				return
+			}
+			tmpl := spec.Link.Template
+			for i := 1; i < len(matches); i++ {
+				tmpl = strings.ReplaceAll(tmpl, fmt.Sprintf("{%d}", i), matches[i])
+			}
+			detailURL = tmpl
+		} else {
+			// Resolve relative link against page URL.
+			resolved, err := pageURL.Parse(raw)
+			if err != nil {
+				log.Warn("could not resolve link", "source", s.name, "raw", raw, "err", err)
+				return
+			}
+			detailURL = resolved.String()
+		}
+
+		// --- PubDate ---
+		var pubDate time.Time
+		if spec.Date != "" {
+			dateText := strings.TrimSpace(row.Find(spec.Date).First().Text())
+			if dateText == "" {
+				log.Warn("date parse failed for empty date text", "source", s.name, "layout", spec.DateFormat)
+			} else {
+				parsed, err := time.ParseInLocation(spec.DateFormat, dateText, kst)
+				if err != nil {
+					log.Warn("date parse failed", "source", s.name, "text", dateText, "layout", spec.DateFormat, "err", err)
+				} else {
+					pubDate = parsed
+				}
+			}
+		}
+
+		// --- Description ---
+		description := strings.Join(strings.Fields(row.Text()), " ")
+
+		// --- GUID ---
+		guid := normalizeURL(detailURL)
+
+		items = append(items, model.Item{
+			Title:       title,
+			Link:        detailURL,
+			Description: description,
+			PubDate:     pubDate,
+			GUID:        guid,
+			Categories:  nil,
+		})
+	})
+
+	return items, nil
+}
+
+// normalizeURL produces a stable GUID from a URL by sorting query parameters
+// by key and dropping the "page" parameter. If the URL cannot be parsed,
+// it is returned unchanged.
+func normalizeURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+
+	q := u.Query()
+	q.Del("page")
+
+	// Sort keys and re-encode deterministically.
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		for _, v := range q[k] {
+			parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(v))
+		}
+	}
+
+	u.RawQuery = strings.Join(parts, "&")
+	return u.String()
+}

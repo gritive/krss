@@ -1,0 +1,419 @@
+package source
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gritive/krss/internal/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// serveFile returns an httptest.Server that always responds with the named
+// fixture file and Content-Type text/html.
+func serveFixture(t *testing.T, name string) *httptest.Server {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name)
+	require.NoError(t, err, "read fixture %s", name)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		w.Write(data)
+	}))
+}
+
+// newSource is a helper to build a minimal HTMLListSource with fast retries.
+func newSource(name string, spec config.HTMLListSpec, srv *httptest.Server) *HTMLListSource {
+	s := NewHTMLListSource(name, spec)
+	s.Client = srv.Client()
+	s.RetryBase = time.Millisecond
+	return s
+}
+
+// Test 1: kstartup-style happy path
+func TestHTMLListSource_KstartupStyle(t *testing.T) {
+	srv := serveFixture(t, "kstartup_style.html")
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:        srv.URL,
+		Row:        ".list-item",
+		Title:      "h3",
+		Date:       "p",
+		DateFormat: "2006.01.02",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+			Extract:  `go_view\((\d+)\)`,
+			Template: "https://example.gov/view?pbancSn={1}",
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := newSource("kstartup-test", spec, srv)
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err)
+	require.Len(t, items, 3)
+
+	assert.Equal(t, "kstartup-test", src.Name())
+
+	// Item 0
+	assert.Equal(t, "창업공고 1번", items[0].Title)
+	assert.Equal(t, "https://example.gov/view?pbancSn=101", items[0].Link)
+
+	// Item 1 — the & must be plain text, not HTML-escaped
+	assert.Equal(t, "제목 & 특수문자", items[1].Title)
+	assert.Equal(t, "https://example.gov/view?pbancSn=102", items[1].Link)
+
+	// Item 2
+	assert.Equal(t, "세번째 공고", items[2].Title)
+	assert.Equal(t, "https://example.gov/view?pbancSn=103", items[2].Link)
+
+	// Dates: check timezone offset is +09:00
+	for i, item := range items {
+		require.False(t, item.PubDate.IsZero(), "item %d PubDate should not be zero", i)
+		assert.True(t,
+			strings.HasSuffix(item.PubDate.Format(time.RFC3339), "+09:00"),
+			"item %d PubDate timezone should be +09:00, got %s", i, item.PubDate.Format(time.RFC3339),
+		)
+	}
+
+	// Specific date values
+	assert.Equal(t, "2026-05-11T00:00:00+09:00", items[0].PubDate.Format(time.RFC3339))
+	assert.Equal(t, "2026-05-12T00:00:00+09:00", items[1].PubDate.Format(time.RFC3339))
+	assert.Equal(t, "2026-05-13T00:00:00+09:00", items[2].PubDate.Format(time.RFC3339))
+
+	// GUID == normalizeURL(link)
+	for _, item := range items {
+		assert.Equal(t, normalizeURL(item.Link), item.GUID)
+	}
+
+	// Description is non-empty and whitespace-collapsed (no multiple spaces)
+	for _, item := range items {
+		assert.NotEmpty(t, item.Description)
+		assert.NotContains(t, item.Description, "  ") // no double spaces
+	}
+}
+
+// Test 2: gnuboard-style relative links
+func TestHTMLListSource_GnuboardStyle(t *testing.T) {
+	srv := serveFixture(t, "gnuboard_style.html")
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:        srv.URL,
+		Row:        "tbody tr",
+		Title:      "td.title a",
+		Date:       "td.date",
+		DateFormat: "2006-01-02",
+		Link: &config.LinkSpec{
+			Selector: "td.title a",
+			// No extract — relative link resolution
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := newSource("gnuboard-test", spec, srv)
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+
+	// Links must be absolutized against server URL
+	for _, item := range items {
+		assert.True(t,
+			strings.HasPrefix(item.Link, srv.URL),
+			"link should be absolute with server URL prefix, got %s", item.Link,
+		)
+	}
+
+	// GUID must not contain page= parameter
+	for _, item := range items {
+		assert.NotContains(t, item.GUID, "page=", "GUID should not contain page param")
+	}
+
+	// GUID should contain bo_table and wr_id in sorted order
+	assert.Contains(t, items[0].GUID, "bo_table=contents")
+	assert.Contains(t, items[0].GUID, "wr_id=678")
+
+	// Verify params are sorted: bo_table < wr_id alphabetically
+	idx0 := strings.Index(items[0].GUID, "bo_table=")
+	idx1 := strings.Index(items[0].GUID, "wr_id=")
+	assert.True(t, idx0 < idx1, "bo_table should come before wr_id in GUID")
+
+	assert.Contains(t, items[1].GUID, "wr_id=677")
+
+	// Dates
+	assert.Equal(t, "2026-05-11T00:00:00+09:00", items[0].PubDate.Format(time.RFC3339))
+	assert.Equal(t, "2026-05-10T00:00:00+09:00", items[1].PubDate.Format(time.RFC3339))
+}
+
+// Test 3: date parse failure is tolerated — item still returned with zero PubDate
+func TestHTMLListSource_DateParseFailed(t *testing.T) {
+	badDateHTML := `<!DOCTYPE html><html><body>
+<div class="row">
+  <a href="/view?id=1"><h3>제목 1</h3><span class="date">날짜미정</span></a>
+</div>
+</body></html>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, badDateHTML)
+	}))
+	defer srv.Close()
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	spec := config.HTMLListSpec{
+		URL:        srv.URL,
+		Row:        ".row",
+		Title:      "h3",
+		Date:       "span.date",
+		DateFormat: "2006.01.02",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("date-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+	src.Logger = logger
+
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err, "Fetch should not error on date parse failure")
+	require.Len(t, items, 1)
+	assert.True(t, items[0].PubDate.IsZero(), "PubDate should be zero when date parse fails")
+
+	logOutput := buf.String()
+	assert.Contains(t, logOutput, "WARN")
+	assert.Contains(t, strings.ToLower(logOutput), "date")
+}
+
+// Test 4: retry on 5xx then success
+func TestHTMLListSource_RetryOnServerError(t *testing.T) {
+	fixtureData, err := os.ReadFile("testdata/kstartup_style.html")
+	require.NoError(t, err)
+
+	var callCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := callCount.Add(1)
+		if n <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable) // 503
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(fixtureData)
+	}))
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:        srv.URL,
+		Row:        ".list-item",
+		Title:      "h3",
+		Date:       "p",
+		DateFormat: "2006.01.02",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+			Extract:  `go_view\((\d+)\)`,
+			Template: "https://example.gov/view?pbancSn={1}",
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("retry-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, items, 3)
+	assert.Equal(t, int32(3), callCount.Load(), "handler should be called exactly 3 times")
+}
+
+// Test 5: retry exhausted — all 3 attempts return 503
+func TestHTMLListSource_RetryExhausted(t *testing.T) {
+	var callCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:      srv.URL,
+		Row:      ".row",
+		Title:    "h3",
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("retry-exhausted", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	_, err := src.Fetch(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "retry-exhausted", "error should mention source name")
+	assert.Equal(t, int32(3), callCount.Load(), "handler should be called exactly 3 times")
+}
+
+// Test 6: no retry on 4xx — only 1 attempt
+func TestHTMLListSource_NoRetryOn4xx(t *testing.T) {
+	var callCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount.Add(1)
+		w.WriteHeader(http.StatusNotFound) // 404
+	}))
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:      srv.URL,
+		Row:      ".row",
+		Title:    "h3",
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("no-retry-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	_, err := src.Fetch(context.Background())
+	require.Error(t, err)
+	assert.Equal(t, int32(1), callCount.Load(), "handler should be called exactly once for 4xx")
+}
+
+// Test 7: min_items guard fires when too few rows matched
+func TestHTMLListSource_MinItemsGuard(t *testing.T) {
+	// Fixture has 1 row but MinItems=2
+	fixtureHTML := `<!DOCTYPE html><html><body>
+<div class="row">
+  <a href="/view?id=1"><h3>제목 하나</h3><p>2026.05.11</p></a>
+</div>
+</body></html>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, fixtureHTML)
+	}))
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:      srv.URL,
+		Row:      ".row",
+		Title:    "h3",
+		MaxPages: 1,
+		MinItems: 2, // requires 2 but only 1 available
+	}
+
+	src := NewHTMLListSource("min-items-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	_, err := src.Fetch(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), ".row", "error should mention row selector")
+	assert.Contains(t, err.Error(), "min-items-test", "error should mention source name")
+}
+
+// Test 8: User-Agent header is sent
+func TestHTMLListSource_UserAgent(t *testing.T) {
+	var capturedUA string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedUA = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!DOCTYPE html><html><body>
+<div class="row"><a href="/view?id=1"><h3>제목</h3></a></div>
+</body></html>`)
+	}))
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:   srv.URL,
+		Row:   ".row",
+		Title: "h3",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("ua-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	_, err := src.Fetch(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "krss/1.0 (+https://github.com/gritive/krss)", capturedUA)
+}
+
+// Test 9: normalizeURL unit tests (table-driven)
+func TestNormalizeURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "param sorting",
+			input: "https://example.com/view?wr_id=678&bo_table=contents",
+			want:  "https://example.com/view?bo_table=contents&wr_id=678",
+		},
+		{
+			name:  "page removal",
+			input: "https://example.com/board?bo_table=contents&wr_id=678&page=2",
+			want:  "https://example.com/board?bo_table=contents&wr_id=678",
+		},
+		{
+			name:  "page removal and sorting combined",
+			input: "https://example.com/board?page=3&wr_id=678&bo_table=contents",
+			want:  "https://example.com/board?bo_table=contents&wr_id=678",
+		},
+		{
+			name:  "no query passthrough",
+			input: "https://example.com/view/123",
+			want:  "https://example.com/view/123",
+		},
+		{
+			name:  "single param no page",
+			input: "https://example.gov/view?pbancSn=101",
+			want:  "https://example.gov/view?pbancSn=101",
+		},
+		{
+			name:  "only page param gets removed leaving empty query",
+			input: "https://example.com/list?page=1",
+			want:  "https://example.com/list",
+		},
+		{
+			name:  "unparseable input returned unchanged",
+			input: "http://[::1",
+			want:  "http://[::1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := normalizeURL(tt.input)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
