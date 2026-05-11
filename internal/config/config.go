@@ -1,0 +1,328 @@
+// Package config handles loading and validation of krss YAML configuration files.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config is the top-level configuration structure.
+type Config struct {
+	OutputDir string   `yaml:"output_dir"`
+	StateDir  string   `yaml:"state_dir"`
+	Publish   Publish  `yaml:"publish"`
+	Sources   []Source `yaml:"sources"`
+}
+
+// Publish holds the publishing target configuration.
+type Publish struct {
+	Target string `yaml:"target"`
+	Bucket string `yaml:"bucket"`
+}
+
+// FeedSpec holds channel-level metadata for a feed.
+type FeedSpec struct {
+	Title       string `yaml:"title"`
+	Link        string `yaml:"link"`
+	Description string `yaml:"description"`
+}
+
+// LinkSpec describes how to extract a URL from a scraped element.
+// It supports two YAML forms:
+//   - bare string: treated as {selector: "<string>"}
+//   - mapping: {selector, attr, extract, template}
+type LinkSpec struct {
+	Selector string `yaml:"selector"`
+	Attr     string `yaml:"attr"`
+	Extract  string `yaml:"extract"`
+	Template string `yaml:"template"`
+}
+
+// UnmarshalYAML implements yaml.Unmarshaler to allow link: to be either
+// a bare string (selector shorthand) or a full mapping.
+func (l *LinkSpec) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		l.Selector = node.Value
+		return nil
+	case yaml.MappingNode:
+		// Use type alias to avoid infinite recursion.
+		type linkSpecAlias LinkSpec
+		var alias linkSpecAlias
+		if err := node.Decode(&alias); err != nil {
+			return err
+		}
+		*l = LinkSpec(alias)
+		return nil
+	default:
+		return fmt.Errorf("link: expected string or mapping, got %v", node.Tag)
+	}
+}
+
+// HTMLListSpec is the fetch specification for a single listing page scrape.
+// It is used inline in html_list sources and as member_defaults / per-member
+// overrides in composite sources.
+type HTMLListSpec struct {
+	URL        string    `yaml:"url"`
+	Row        string    `yaml:"row"`
+	Title      string    `yaml:"title"`
+	Date       string    `yaml:"date"`
+	DateFormat string    `yaml:"date_format"`
+	Link       *LinkSpec `yaml:"link"`
+	MaxPages   int       `yaml:"max_pages"`
+	MinItems   int       `yaml:"min_items"`
+}
+
+// Source represents one RSS output feed, which may be backed by a single
+// listing page (html_list) or multiple pages merged together (composite).
+type Source struct {
+	Name           string       `yaml:"name"`
+	Feed           FeedSpec     `yaml:"feed"`
+	Type           string       `yaml:"type"`
+	HTMLListSpec   `yaml:",inline"`
+	MemberDefaults *HTMLListSpec  `yaml:"member_defaults"`
+	Members        []HTMLListSpec `yaml:"members"`
+}
+
+// MemberSpec returns the effective HTMLListSpec for the member at index i in a
+// composite source. The member's own non-zero fields override member_defaults.
+// Panics if i is out of range.
+func (s *Source) MemberSpec(i int) HTMLListSpec {
+	member := s.Members[i]
+	defaults := HTMLListSpec{}
+	if s.MemberDefaults != nil {
+		defaults = *s.MemberDefaults
+	}
+
+	result := defaults
+
+	// Override with non-zero member fields.
+	if member.URL != "" {
+		result.URL = member.URL
+	}
+	if member.Row != "" {
+		result.Row = member.Row
+	}
+	if member.Title != "" {
+		result.Title = member.Title
+	}
+	if member.Date != "" {
+		result.Date = member.Date
+	}
+	if member.DateFormat != "" {
+		result.DateFormat = member.DateFormat
+	}
+	if member.Link != nil {
+		result.Link = member.Link
+	}
+	// Note: MaxPages and MinItems are NOT overridden from raw members;
+	// defaults are applied to MemberDefaults only. MaxPages and MinItems
+	// of 0 in a member means "use the default", so zero is the sentinel.
+	if member.MaxPages != 0 {
+		result.MaxPages = member.MaxPages
+	}
+	if member.MinItems != 0 {
+		result.MinItems = member.MinItems
+	}
+
+	return result
+}
+
+// Load reads a YAML config file at path, applies defaults, and validates it.
+// It returns the parsed *Config or an error with context (filename + cause).
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("config: read %q: %w", path, err)
+	}
+
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("config: parse %q: %w", path, err)
+	}
+
+	applyDefaults(&cfg)
+
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("config: %q is invalid: %w", path, err)
+	}
+
+	return &cfg, nil
+}
+
+// ApplyDefaultsForTest is an exported wrapper around applyDefaults for use in
+// tests that need to parse config from strings without going through Load.
+func ApplyDefaultsForTest(cfg *Config) { applyDefaults(cfg) }
+
+// applyDefaults fills in default values for fields that have a defined default
+// when left unset (zero value). It is called after parsing, before validation.
+func applyDefaults(cfg *Config) {
+	for i := range cfg.Sources {
+		src := &cfg.Sources[i]
+		switch src.Type {
+		case "html_list":
+			applyHTMLListDefaults(&src.HTMLListSpec)
+		case "composite":
+			if src.MemberDefaults != nil {
+				applyHTMLListDefaults(src.MemberDefaults)
+			}
+			// Individual members are kept raw; merging happens in MemberSpec.
+			// We do apply link attr default to per-member explicit links.
+			for j := range src.Members {
+				if src.Members[j].Link != nil {
+					applyLinkDefaults(src.Members[j].Link)
+				}
+			}
+		}
+	}
+}
+
+// applyHTMLListDefaults sets default values on an HTMLListSpec.
+func applyHTMLListDefaults(spec *HTMLListSpec) {
+	if spec.MaxPages == 0 {
+		spec.MaxPages = 1
+	}
+	if spec.MinItems == 0 {
+		spec.MinItems = 1
+	}
+	if spec.Link != nil {
+		applyLinkDefaults(spec.Link)
+	}
+}
+
+// applyLinkDefaults sets default values on a LinkSpec.
+func applyLinkDefaults(link *LinkSpec) {
+	if link.Attr == "" {
+		link.Attr = "href"
+	}
+}
+
+// Validate checks the configuration for required fields and consistency.
+// It collects all errors and returns them joined.
+func (cfg *Config) Validate() error {
+	var errs []error
+
+	// Top-level fields.
+	if cfg.OutputDir == "" {
+		errs = append(errs, errors.New(`"output_dir" is required`))
+	}
+	if cfg.StateDir == "" {
+		errs = append(errs, errors.New(`"state_dir" is required`))
+	}
+	if cfg.Publish.Target != "r2" {
+		errs = append(errs, fmt.Errorf(`publish.target must be "r2", got %q`, cfg.Publish.Target))
+	}
+	if cfg.Publish.Bucket == "" {
+		errs = append(errs, errors.New(`publish.bucket is required`))
+	}
+	if len(cfg.Sources) == 0 {
+		errs = append(errs, errors.New(`"sources" must not be empty`))
+	}
+
+	// Per-source validation.
+	seen := make(map[string]int) // name → first index
+	for i, src := range cfg.Sources {
+		srcErrs := validateSource(i, src, seen)
+		errs = append(errs, srcErrs...)
+	}
+
+	return errors.Join(errs...)
+}
+
+// validateSource validates a single source and returns all errors found.
+func validateSource(i int, src Source, seen map[string]int) []error {
+	var errs []error
+
+	if src.Name == "" {
+		errs = append(errs, fmt.Errorf("source[%d]: name is required", i))
+	} else if prev, dup := seen[src.Name]; dup {
+		errs = append(errs, fmt.Errorf("source %q: duplicate name (also at index %d)", src.Name, prev))
+	} else {
+		seen[src.Name] = i
+	}
+
+	if src.Type != "html_list" && src.Type != "composite" {
+		errs = append(errs, fmt.Errorf("source %q: type must be \"html_list\" or \"composite\", got %q", src.Name, src.Type))
+	}
+
+	if src.Feed.Title == "" {
+		errs = append(errs, fmt.Errorf("source %q: feed.title is required", src.Name))
+	}
+
+	switch src.Type {
+	case "html_list":
+		errs = append(errs, validateHTMLListSpec(src.Name, "", src.HTMLListSpec)...)
+	case "composite":
+		if len(src.Members) == 0 {
+			errs = append(errs, fmt.Errorf("source %q: composite must have at least one member", src.Name))
+		}
+		if src.MemberDefaults != nil {
+			// Validate link spec in member_defaults independently.
+			if src.MemberDefaults.Link != nil {
+				errs = append(errs, validateLinkSpec(src.Name, "member_defaults", src.MemberDefaults.Link)...)
+			}
+		}
+		// Validate each member's merged spec.
+		for j := range src.Members {
+			merged := src.Members[j]
+			if src.MemberDefaults != nil {
+				// Use a temporary Source to get the merged spec.
+				tmp := Source{MemberDefaults: src.MemberDefaults, Members: src.Members}
+				merged = tmp.MemberSpec(j)
+			}
+			prefix := fmt.Sprintf("member[%d]", j)
+			errs = append(errs, validateHTMLListSpec(src.Name, prefix, merged)...)
+		}
+	}
+
+	return errs
+}
+
+// validateHTMLListSpec validates the required fields of an HTMLListSpec.
+// prefix is used in error messages (e.g. "member[0]" or "").
+func validateHTMLListSpec(srcName, prefix string, spec HTMLListSpec) []error {
+	var errs []error
+	fieldPrefix := ""
+	if prefix != "" {
+		fieldPrefix = prefix + ": "
+	}
+
+	if spec.URL == "" {
+		errs = append(errs, fmt.Errorf("source %q: %s\"url\" is required", srcName, fieldPrefix))
+	}
+	if spec.Row == "" {
+		errs = append(errs, fmt.Errorf("source %q: %s\"row\" is required", srcName, fieldPrefix))
+	}
+	if spec.Title == "" {
+		errs = append(errs, fmt.Errorf("source %q: %s\"title\" is required", srcName, fieldPrefix))
+	}
+	if spec.Date != "" && spec.DateFormat == "" {
+		errs = append(errs, fmt.Errorf("source %q: %s\"date\" is set but \"date_format\" is missing", srcName, fieldPrefix))
+	}
+	if spec.Link != nil {
+		errs = append(errs, validateLinkSpec(srcName, prefix, spec.Link)...)
+	}
+
+	return errs
+}
+
+// validateLinkSpec validates paired extract/template fields on a link spec.
+func validateLinkSpec(srcName, prefix string, link *LinkSpec) []error {
+	var errs []error
+	fieldPrefix := ""
+	if prefix != "" {
+		fieldPrefix = prefix + ": "
+	}
+
+	if (link.Extract != "") != (link.Template != "") {
+		if link.Extract != "" {
+			errs = append(errs, fmt.Errorf("source %q: %slink \"extract\" is set but \"template\" is missing", srcName, fieldPrefix))
+		} else {
+			errs = append(errs, fmt.Errorf("source %q: %slink \"template\" is set but \"extract\" is missing", srcName, fieldPrefix))
+		}
+	}
+	return errs
+}

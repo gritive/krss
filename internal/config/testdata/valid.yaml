@@ -1,0 +1,39 @@
+output_dir: /var/lib/krss/feeds
+state_dir: /var/lib/krss/state
+publish:
+  target: r2
+  bucket: krss
+sources:
+  - name: kstartup
+    feed:
+      title: "K-Startup 사업공고"
+      link: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do"
+      description: "K-Startup 진행 중 사업공고"
+    type: composite
+    member_defaults:
+      row: ".list-item"
+      title: "h3"
+      date: "p:nth-of-type(1)"
+      date_format: "2006.01.02"
+      max_pages: 1
+      min_items: 1
+      link:
+        selector: "a"
+        attr: "href"
+        extract: "go_view\\((\\d+)\\)"
+        template: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?pbancSn={1}"
+    members:
+      - url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC010"
+      - url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC020"
+  - name: tips
+    feed:
+      title: "TIPS 공고"
+      link: "https://www.jointips.or.kr/bbs/board.php?bo_table=contents"
+      description: "TIPS 운영사·프로그램 공고"
+    type: html_list
+    url: "https://www.jointips.or.kr/bbs/board.php?bo_table=contents"
+    row: "tbody > tr"
+    title: "td.title a"
+    date: "td.date"
+    date_format: "2006-01-02"
+    link: "td.title a"

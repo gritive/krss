@@ -1,0 +1,414 @@
+package config_test
+
+import (
+	"testing"
+
+	"github.com/gritive/krss/internal/config"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+// loadFromString parses YAML config from a string for use in negative tests.
+func loadFromString(t *testing.T, s string) (*config.Config, error) {
+	t.Helper()
+	var cfg config.Config
+	if err := yaml.Unmarshal([]byte(s), &cfg); err != nil {
+		return nil, err
+	}
+	// Mirror what Load does after parse: apply defaults then validate.
+	config.ApplyDefaultsForTest(&cfg)
+	return &cfg, cfg.Validate()
+}
+
+// TestLoad_ValidYAML checks that the testdata/valid.yaml loads successfully and
+// that the parsed structure matches expectations.
+func TestLoad_ValidYAML(t *testing.T) {
+	cfg, err := config.Load("testdata/valid.yaml")
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+
+	assert.Equal(t, "/var/lib/krss/feeds", cfg.OutputDir)
+	assert.Equal(t, "/var/lib/krss/state", cfg.StateDir)
+	assert.Equal(t, "r2", cfg.Publish.Target)
+	assert.Equal(t, "krss", cfg.Publish.Bucket)
+	require.Len(t, cfg.Sources, 2)
+
+	// kstartup — composite
+	kstartup := cfg.Sources[0]
+	assert.Equal(t, "kstartup", kstartup.Name)
+	assert.Equal(t, "composite", kstartup.Type)
+	assert.Equal(t, "K-Startup 사업공고", kstartup.Feed.Title)
+	require.NotNil(t, kstartup.MemberDefaults)
+	assert.Len(t, kstartup.Members, 2)
+
+	// Defaults applied to member_defaults.
+	assert.Equal(t, 1, kstartup.MemberDefaults.MaxPages)
+	assert.Equal(t, 1, kstartup.MemberDefaults.MinItems)
+
+	// link attr default applied.
+	require.NotNil(t, kstartup.MemberDefaults.Link)
+	assert.Equal(t, "href", kstartup.MemberDefaults.Link.Attr)
+
+	// tips — html_list
+	tips := cfg.Sources[1]
+	assert.Equal(t, "tips", tips.Name)
+	assert.Equal(t, "html_list", tips.Type)
+	assert.Equal(t, "TIPS 공고", tips.Feed.Title)
+
+	// Defaults applied to html_list spec.
+	assert.Equal(t, 1, tips.MaxPages)
+	assert.Equal(t, 1, tips.MinItems)
+
+	// bare-string link: "td.title a" → {Selector: "td.title a", Attr: "href"}
+	require.NotNil(t, tips.Link)
+	assert.Equal(t, &config.LinkSpec{
+		Selector: "td.title a",
+		Attr:     "href",
+	}, tips.Link)
+}
+
+// TestLoad_CompositeMemberMerge checks that MemberSpec correctly merges
+// member_defaults and per-member overrides.
+func TestLoad_CompositeMemberMerge(t *testing.T) {
+	cfg, err := config.Load("testdata/valid.yaml")
+	require.NoError(t, err)
+
+	kstartup := cfg.Sources[0]
+
+	// Member 0: no overrides — should inherit everything from member_defaults.
+	m0 := kstartup.MemberSpec(0)
+	assert.Equal(t, "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC010", m0.URL)
+	assert.Equal(t, ".list-item", m0.Row)
+	assert.Equal(t, "h3", m0.Title)
+	assert.Equal(t, "p:nth-of-type(1)", m0.Date)
+	assert.Equal(t, "2006.01.02", m0.DateFormat)
+	require.NotNil(t, m0.Link)
+	assert.Equal(t, "a", m0.Link.Selector)
+
+	// Member 1: different URL but otherwise same defaults.
+	m1 := kstartup.MemberSpec(1)
+	assert.Equal(t, "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC020", m1.URL)
+	assert.Equal(t, ".list-item", m1.Row)
+}
+
+// TestLoad_CompositeMemberOverride checks that a member-level override wins over member_defaults.
+func TestLoad_CompositeMemberOverride(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: comp
+    feed:
+      title: "Test"
+    type: composite
+    member_defaults:
+      row: ".default-row"
+      title: "h3"
+      date: ""
+    members:
+      - url: "https://example.com/a"
+      - url: "https://example.com/b"
+        row: ".override-row"
+        title: "h4"
+`
+	cfg, err := loadFromString(t, src)
+	require.NoError(t, err)
+
+	comp := cfg.Sources[0]
+	// Member 0: no overrides
+	m0 := comp.MemberSpec(0)
+	assert.Equal(t, ".default-row", m0.Row)
+	assert.Equal(t, "h3", m0.Title)
+
+	// Member 1: row and title overridden
+	m1 := comp.MemberSpec(1)
+	assert.Equal(t, ".override-row", m1.Row)
+	assert.Equal(t, "h4", m1.Title)
+}
+
+// TestLoad_FileNotFound checks that Load returns an error for a missing file.
+func TestLoad_FileNotFound(t *testing.T) {
+	_, err := config.Load("testdata/nonexistent.yaml")
+	require.Error(t, err)
+}
+
+// TestValidate_MissingOutputDir checks the error for a missing output_dir.
+func TestValidate_MissingOutputDir(t *testing.T) {
+	const src = `
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "output_dir")
+}
+
+// TestValidate_PublishTargetNotR2 checks that publish.target must be "r2".
+func TestValidate_PublishTargetNotR2(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: s3
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "r2")
+}
+
+// TestValidate_DuplicateSourceNames checks the duplicate name error.
+func TestValidate_DuplicateSourceNames(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: dup
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+  - name: dup
+    feed:
+      title: "T2"
+    type: html_list
+    url: "https://example.com/2"
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "dup")
+	assert.ErrorContains(t, err, "duplicate")
+}
+
+// TestValidate_HTMLList_MissingURL checks that html_list requires url.
+func TestValidate_HTMLList_MissingURL(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "s"`)
+	assert.ErrorContains(t, err, "url")
+}
+
+// TestValidate_HTMLList_MissingRow checks that html_list requires row.
+func TestValidate_HTMLList_MissingRow(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "s"`)
+	assert.ErrorContains(t, err, "row")
+}
+
+// TestValidate_HTMLList_MissingTitle checks that html_list requires title.
+func TestValidate_HTMLList_MissingTitle(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "s"`)
+	assert.ErrorContains(t, err, "title")
+}
+
+// TestValidate_HTMLList_DateWithoutFormat checks that date requires date_format.
+func TestValidate_HTMLList_DateWithoutFormat(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+    date: "span.date"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "s"`)
+	assert.ErrorContains(t, err, "date")
+	assert.ErrorContains(t, err, "date_format")
+}
+
+// TestValidate_Composite_ZeroMembers checks that composite requires at least one member.
+func TestValidate_Composite_ZeroMembers(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: comp
+    feed:
+      title: "T"
+    type: composite
+    member_defaults:
+      row: ".row"
+      title: "h3"
+    members: []
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "comp"`)
+	assert.ErrorContains(t, err, "member")
+}
+
+// TestValidate_Composite_MemberMissingTitle checks that a composite member
+// that lacks title (even after merge) is invalid.
+func TestValidate_Composite_MemberMissingTitle(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: comp
+    feed:
+      title: "T"
+    type: composite
+    member_defaults:
+      row: ".row"
+    members:
+      - url: "https://example.com"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "comp"`)
+	assert.ErrorContains(t, err, "title")
+}
+
+// TestValidate_Link_ExtractWithoutTemplate checks the extract/template pairing rule.
+func TestValidate_Link_ExtractWithoutTemplate(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+    link:
+      selector: "a"
+      extract: "id=(\\d+)"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "s"`)
+	assert.ErrorContains(t, err, "extract")
+	assert.ErrorContains(t, err, "template")
+}
+
+// TestValidate_MultipleErrors checks that multiple errors are collected and all reported.
+func TestValidate_MultipleErrors(t *testing.T) {
+	const src = `
+publish:
+  target: gcs
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	// Both output_dir and state_dir missing; publish.target wrong.
+	assert.ErrorContains(t, err, "output_dir")
+	assert.ErrorContains(t, err, "state_dir")
+	assert.ErrorContains(t, err, "r2")
+}
+
+// TestLinkSpec_BareString verifies that a bare string link parses to {Selector: ...}.
+func TestLinkSpec_BareString(t *testing.T) {
+	input := `link: "td.title a"`
+	type wrapper struct {
+		Link *config.LinkSpec `yaml:"link"`
+	}
+	var w wrapper
+	err := yaml.Unmarshal([]byte(input), &w)
+	require.NoError(t, err)
+	require.NotNil(t, w.Link)
+	assert.Equal(t, "td.title a", w.Link.Selector)
+	assert.Equal(t, "", w.Link.Attr) // attr default not applied here — no config.Load call
+}
