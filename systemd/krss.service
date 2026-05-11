@@ -15,3 +15,6 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin
 StateDirectory=krss
 ExecStart=/usr/local/bin/krss-run
 # For alerting on failure, add: OnFailure=status-email-user@%n.service (or a webhook unit)
+
+[Install]
+WantedBy=multi-user.target

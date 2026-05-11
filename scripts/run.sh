@@ -5,9 +5,9 @@
 # Rationale: krss exits non-zero when *any* source fails, but it still
 # writes the XML files for the sources that *did* succeed. Blocking the
 # publish step on a partial failure would leave stale feeds in R2 for
-# the working sources. Instead we always publish (publish.sh skips
-# gracefully if output_dir contains no .xml files), then propagate the
-# worst exit code so the caller / systemd sees the failure.
+# the working sources. Instead we always publish (publish.sh exits
+# non-zero if there are no .xml files), then propagate the worst exit
+# code so the caller / systemd sees the failure.
 #
 # Environment variables:
 #   KRSS_CONFIG      path to config file (default: /etc/krss/config.yaml)
