@@ -11,10 +11,12 @@ import (
 
 // Generate produces RSS 2.0 XML bytes for the given feed metadata and items.
 //
-// Items are sorted by PubDate descending (newest first). Ties are broken by
-// GUID ascending, using a stable sort. The caller's slice is not mutated.
-// An empty or nil items slice is valid and produces a feed with zero <item> elements.
-func Generate(meta model.FeedMeta, items []model.Item) ([]byte, error) {
+// now is used as the channel's build timestamp (<pubDate>/<lastBuildDate>);
+// pass a fixed value for deterministic output. Items are sorted by PubDate
+// descending (newest first). Ties are broken by GUID ascending, using a stable
+// sort. The caller's slice is not mutated. An empty or nil items slice is valid
+// and produces a feed with zero <item> elements.
+func Generate(meta model.FeedMeta, items []model.Item, now time.Time) ([]byte, error) {
 	// Sort a copy so the caller's slice is not mutated.
 	sorted := make([]model.Item, len(items))
 	copy(sorted, items)
@@ -30,7 +32,7 @@ func Generate(meta model.FeedMeta, items []model.Item) ([]byte, error) {
 		Title:       meta.Title,
 		Link:        &gorillaf.Link{Href: meta.Link},
 		Description: meta.Description,
-		Updated:     time.Now(),
+		Updated:     now,
 	}
 
 	for _, item := range sorted {
