@@ -1,0 +1,99 @@
+# krss example configuration
+# Copy this file to config.yaml and adjust selectors / paths for your environment.
+# Run `krss validate --config config.yaml` to check the parsed config.
+# Run `krss validate --live --config config.yaml` to also fetch each source.
+
+# Directory where krss writes one <name>.xml RSS file per source.
+output_dir: /var/lib/krss/feeds
+
+# Directory where krss keeps per-source JSON state (first-seen timestamps).
+state_dir: /var/lib/krss/state
+
+sources:
+  # -----------------------------------------------------------------------
+  # kstartup — K-Startup 사업공고 (composite: two category pages merged)
+  # -----------------------------------------------------------------------
+  # composite merges items from all members into one feed, deduplicating
+  # by GUID. Use it when a site splits announcements across several URLs
+  # that should appear in a single RSS feed.
+  # verify these selectors against the live page (krss validate --live)
+  - name: kstartup
+    type: composite
+    feed:
+      title: "K-Startup 사업공고"
+      link: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do"
+      description: "K-Startup 진행 중 사업공고"
+
+    # member_defaults holds the fetch spec shared by every member.
+    # Each member only needs to supply its own url:; all other fields
+    # default to whatever is set here.
+    member_defaults:
+      # row: CSS selector that matches one table/list row per announcement.
+      row: ".list-item"
+
+      # title: selector for the announcement title within each row.
+      title: "h3"
+
+      # date: selector for the date text. Omit if the page has no date column.
+      date: "p:nth-of-type(1)"
+
+      # date_format: Go time layout string. Required whenever date: is set.
+      # Common layouts: "2006.01.02"  "2006-01-02"  "2006/01/02"
+      # (Go's reference time is Mon Jan 2 15:04:05 MST 2006.)
+      date_format: "2006.01.02"
+
+      # link: how to derive the item URL. Two forms:
+      #   bare string  → treated as {selector: "<string>", attr: href}
+      #   mapping      → full control: selector + optional extract/template
+      #
+      # extract: Go regexp (RE2) applied to the selected attribute value.
+      # template: URL template; {1} is replaced by the first capture group.
+      # extract and template must both be set or both absent.
+      link:
+        selector: "a"
+        extract: "go_view\\((\\d+)\\)"
+        template: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?pbancSn={1}"
+
+      # max_pages: how many paginated pages to scrape per run (default 1).
+      # Page-1-only is the safe default: a day rarely produces more than one
+      # page of new items. Bump only if a site posts >1 page/day.
+      max_pages: 1
+
+      # min_items: minimum rows required before the result is accepted.
+      # 0 rows scraped is treated as a breakage (selector drift, site down)
+      # and causes an error rather than writing an empty feed.
+      min_items: 1
+
+    members:
+      # PBC010 = 창업지원, PBC020 = 투자지원 (two category codes)
+      - url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC010"
+      - url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC020"
+
+  # -----------------------------------------------------------------------
+  # tips — TIPS 운영사·프로그램 공고 (html_list: single listing page)
+  # -----------------------------------------------------------------------
+  # html_list scrapes a single paginated listing.
+  # verify these selectors against the live page (krss validate --live)
+  - name: tips
+    type: html_list
+    feed:
+      title: "TIPS 공고"
+      link: "https://www.jointips.or.kr/bbs/board.php?bo_table=contents"
+      description: "TIPS 운영사·프로그램 공고"
+
+    url: "https://www.jointips.or.kr/bbs/board.php?bo_table=contents"
+
+    # GNUBoard-style table: each <tr> in the body is one announcement row.
+    row: "tbody > tr"
+
+    title: "td.title a"
+    date: "td.date"
+    date_format: "2006-01-02"
+
+    # bare-string link selector: krss reads the href attribute of the
+    # matched element. GNUBoard produces relative URLs (/bbs/board.php?...);
+    # krss resolves them against the page's base URL automatically.
+    link: "td.title a"
+
+    max_pages: 1
+    min_items: 1

@@ -24,7 +24,7 @@ func execRoot(t *testing.T, args ...string) (stdout string, err error) {
 	t.Helper()
 	// Reset flag values on every command so that flag state from a prior test
 	// call can't leak into this one.
-	for _, cmd := range []*cobra.Command{rootCmd, runCmd, listCmd, validateCmd} {
+	for _, cmd := range []*cobra.Command{rootCmd, runCmd, listCmd, validateCmd, versionCmd} {
 		cmd.Flags().Visit(func(f *pflag.Flag) { f.Value.Set(f.DefValue) })
 		cmd.PersistentFlags().Visit(func(f *pflag.Flag) { f.Value.Set(f.DefValue) })
 	}
@@ -364,4 +364,3 @@ func TestFilterSources(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "z")
 }
-

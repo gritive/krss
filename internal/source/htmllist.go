@@ -28,9 +28,9 @@ type HTMLListSource struct {
 	spec config.HTMLListSpec
 
 	// Injectable for testing.
-	Client      *http.Client
-	Logger      *slog.Logger
-	RetryBase   time.Duration // default ~1s
+	Client    *http.Client
+	Logger    *slog.Logger
+	RetryBase time.Duration // default ~1s
 }
 
 // NewHTMLListSource creates a new HTMLListSource with the given name and spec.

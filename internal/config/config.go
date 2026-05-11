@@ -73,9 +73,9 @@ type HTMLListSpec struct {
 // Source represents one RSS output feed, which may be backed by a single
 // listing page (html_list) or multiple pages merged together (composite).
 type Source struct {
-	Name           string       `yaml:"name"`
-	Feed           FeedSpec     `yaml:"feed"`
-	Type           string       `yaml:"type"`
+	Name           string   `yaml:"name"`
+	Feed           FeedSpec `yaml:"feed"`
+	Type           string   `yaml:"type"`
 	HTMLListSpec   `yaml:",inline"`
 	MemberDefaults *HTMLListSpec  `yaml:"member_defaults"`
 	Members        []HTMLListSpec `yaml:"members"`

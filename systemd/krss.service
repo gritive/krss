@@ -1,0 +1,17 @@
+[Unit]
+Description=krss — scrape Korean gov announcement sites into RSS feeds and upload to Cloudflare R2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=KRSS_CONFIG=/etc/krss/config.yaml
+Environment=KRSS_OUTPUT_DIR=/var/lib/krss/feeds
+Environment=KRSS_BUCKET=krss
+# wrangler (Node) must be on PATH; adjust to your install (e.g. add a node bin dir)
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# If wrangler auth uses an API token rather than `wrangler login`:
+# Environment=CLOUDFLARE_API_TOKEN=...   (better: an EnvironmentFile= with 0600 perms)
+StateDirectory=krss
+ExecStart=/usr/local/bin/krss-run
+# For alerting on failure, add: OnFailure=status-email-user@%n.service (or a webhook unit)

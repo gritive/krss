@@ -114,11 +114,11 @@ func TestGenerate_OrderingAndEscaping(t *testing.T) {
 
 	// --- XML escaping: raw bytes must have escaped forms exactly once ---
 	raw := string(out)
-	require.Contains(t, raw, "R&amp;D")            // & escaped in title
-	require.Contains(t, raw, "&lt;")               // < escaped in title
-	require.NotContains(t, raw, "R&D ")            // no bare & in XML text
+	require.Contains(t, raw, "R&amp;D")        // & escaped in title
+	require.Contains(t, raw, "&lt;")           // < escaped in title
+	require.NotContains(t, raw, "R&D ")        // no bare & in XML text
 	require.Contains(t, raw, "설명 2 &amp; 테스트") // & escaped (exactly once) in description
-	require.NotContains(t, raw, "&amp;amp;")       // not double-escaped
+	require.NotContains(t, raw, "&amp;amp;")   // not double-escaped
 
 	// --- caller's slice not mutated ---
 	require.Equal(t, []string{"guid-1", "guid-2", "guid-3"},
