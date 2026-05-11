@@ -85,7 +85,6 @@ func (s *HTMLListSource) Fetch(ctx context.Context) ([]model.Item, error) {
 	}
 
 	var allItems []model.Item
-	seen := make(map[string]struct{}) // for dedup by GUID
 
 	for p := 1; p <= spec.MaxPages; p++ {
 		pageURL, err := buildPageURL(spec.URL, p)
@@ -104,14 +103,10 @@ func (s *HTMLListSource) Fetch(ctx context.Context) ([]model.Item, error) {
 			return nil, fmt.Errorf("source %q: parse page %d: %w", s.name, p, err)
 		}
 
-		for _, item := range items {
-			if _, dup := seen[item.GUID]; dup {
-				continue
-			}
-			seen[item.GUID] = struct{}{}
-			allItems = append(allItems, item)
-		}
+		allItems = append(allItems, items...)
 	}
+
+	allItems = dedupByGUID(allItems)
 
 	if len(allItems) < spec.MinItems {
 		return nil, fmt.Errorf(
