@@ -70,9 +70,6 @@ func TestValidate_ValidConfig(t *testing.T) {
 	good := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: krss-test
 sources:
   - name: mysource
     type: html_list
@@ -106,9 +103,6 @@ func TestValidate_LiveOK(t *testing.T) {
 	cfgYAML := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: krss-test
 sources:
   - name: live-test
     type: html_list
@@ -145,9 +139,6 @@ func TestValidate_LiveError(t *testing.T) {
 	cfgYAML := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: krss-test
 sources:
   - name: live-fail
     type: html_list
@@ -178,9 +169,6 @@ func TestList(t *testing.T) {
 	cfgYAML := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: krss-test
 sources:
   - name: list-test
     type: html_list
@@ -220,9 +208,6 @@ func TestList_Composite(t *testing.T) {
 	cfgYAML := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: krss-test
 sources:
   - name: comp-source
     type: composite
@@ -253,38 +238,6 @@ sources:
 	assert.Contains(t, out, srv2.URL)
 }
 
-// ---- validate config error contains field name ----
-
-func TestValidate_ConfigFieldError(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	// Config with publish.target wrong.
-	bad := fmt.Sprintf(`
-output_dir: %s
-state_dir: %s
-publish:
-  target: s3
-  bucket: my-bucket
-sources:
-  - name: src1
-    type: html_list
-    url: http://localhost
-    row: .row
-    title: h3
-    feed:
-      title: Src1
-      link: http://localhost
-      description: x
-`, filepath.Join(tmpDir, "out"), filepath.Join(tmpDir, "state"))
-
-	cfgPath := writeConfig(t, tmpDir, bad)
-
-	_, err := execRoot(t, "validate", "--config", cfgPath)
-	require.Error(t, err)
-	// Should mention publish.target or "r2".
-	assert.Contains(t, err.Error(), "r2")
-}
-
 // ---- validate --live builds and fetches real sources ----
 
 func TestValidate_LiveFetchCount(t *testing.T) {
@@ -296,9 +249,6 @@ func TestValidate_LiveFetchCount(t *testing.T) {
 	cfgYAML := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: krss-test
 sources:
   - name: fetch-count
     type: html_list
@@ -334,9 +284,6 @@ func TestBuildSources_HTMLList(t *testing.T) {
 	cfgYAML := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: k
 sources:
   - name: hl
     type: html_list
@@ -368,9 +315,6 @@ func TestBuildSources_Composite(t *testing.T) {
 	cfgYAML := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: k
 sources:
   - name: comp
     type: composite

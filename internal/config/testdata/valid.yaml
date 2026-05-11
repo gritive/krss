@@ -1,8 +1,5 @@
 output_dir: /var/lib/krss/feeds
 state_dir: /var/lib/krss/state
-publish:
-  target: r2
-  bucket: krss
 sources:
   - name: kstartup
     feed:

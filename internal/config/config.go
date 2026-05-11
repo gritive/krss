@@ -14,14 +14,7 @@ import (
 type Config struct {
 	OutputDir string   `yaml:"output_dir"`
 	StateDir  string   `yaml:"state_dir"`
-	Publish   Publish  `yaml:"publish"`
 	Sources   []Source `yaml:"sources"`
-}
-
-// Publish holds the publishing target configuration.
-type Publish struct {
-	Target string `yaml:"target"`
-	Bucket string `yaml:"bucket"`
 }
 
 // FeedSpec holds channel-level metadata for a feed.
@@ -216,12 +209,6 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.StateDir == "" {
 		errs = append(errs, errors.New(`"state_dir" is required`))
-	}
-	if cfg.Publish.Target != "r2" {
-		errs = append(errs, fmt.Errorf(`publish.target must be "r2", got %q`, cfg.Publish.Target))
-	}
-	if cfg.Publish.Bucket == "" {
-		errs = append(errs, errors.New(`publish.bucket is required`))
 	}
 	if len(cfg.Sources) == 0 {
 		errs = append(errs, errors.New(`"sources" must not be empty`))

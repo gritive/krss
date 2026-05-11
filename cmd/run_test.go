@@ -8,13 +8,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/gritive/krss/internal/config"
 	"github.com/gritive/krss/internal/model"
-	"github.com/gritive/krss/internal/publish"
 	"github.com/gritive/krss/internal/source"
 	"github.com/gritive/krss/internal/store"
 	"github.com/stretchr/testify/assert"
@@ -76,18 +74,6 @@ func newFastSource(name string, spec config.HTMLListSpec, srv *httptest.Server) 
 	return s
 }
 
-// fakeRunner returns a publish.Runner that records the args it was called with.
-func fakeRunner(calls *[][]string, mu *sync.Mutex) publish.Runner {
-	return func(ctx context.Context, args []string) ([]byte, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		cp := make([]string, len(args))
-		copy(cp, args)
-		*calls = append(*calls, cp)
-		return []byte("ok"), nil
-	}
-}
-
 // rssChannel is just enough for xml.Unmarshal to confirm valid RSS structure.
 type rssChannel struct {
 	XMLName xml.Name `xml:"rss"`
@@ -109,7 +95,7 @@ func writeConfig(t *testing.T, dir string, yaml string) string {
 	return p
 }
 
-// ---- Test 1: Happy path with publish ----
+// ---- Test 1: Happy path ----
 
 func TestRunSources_HappyPath(t *testing.T) {
 	srv := serveFile(t, "simple.html")
@@ -135,17 +121,10 @@ func TestRunSources_HappyPath(t *testing.T) {
 		},
 	}
 
-	var calls [][]string
-	var mu sync.Mutex
-	pub := &publish.Publisher{
-		Bucket: "krss",
-		Run:    fakeRunner(&calls, &mu),
-	}
-
 	st := store.New(stateDir)
 	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
 
-	results := runSources(context.Background(), srcs, st, outputDir, pub, now, nil)
+	results := runSources(context.Background(), srcs, st, outputDir, now, nil)
 
 	require.Len(t, results, 2)
 
@@ -172,14 +151,6 @@ func TestRunSources_HappyPath(t *testing.T) {
 		_, err := os.Stat(stateFile)
 		assert.NoError(t, err, "state file %s should exist", name+".json")
 	}
-
-	// Publisher should have been invoked once per source.
-	mu.Lock()
-	defer mu.Unlock()
-	require.Len(t, calls, 2)
-	keys := []string{calls[0][3], calls[1][3]} // 4th arg is bucket/key
-	assert.Contains(t, keys, "krss/source-a.xml")
-	assert.Contains(t, keys, "krss/source-b.xml")
 }
 
 // ---- Test 2: Source isolation ----
@@ -212,17 +183,10 @@ func TestRunSources_Isolation(t *testing.T) {
 		{Source: goodSrc, Meta: model.FeedMeta{Title: "Good", Link: goodSrv.URL, Description: "ok"}},
 	}
 
-	var calls [][]string
-	var mu sync.Mutex
-	pub := &publish.Publisher{
-		Bucket: "krss",
-		Run:    fakeRunner(&calls, &mu),
-	}
-
 	st := store.New(stateDir)
 	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
 
-	results := runSources(context.Background(), srcs, st, outputDir, pub, now, nil)
+	results := runSources(context.Background(), srcs, st, outputDir, now, nil)
 
 	require.Len(t, results, 2)
 
@@ -242,12 +206,6 @@ func TestRunSources_Isolation(t *testing.T) {
 	// good source output file must exist.
 	_, err = os.Stat(filepath.Join(outputDir, "good.xml"))
 	assert.NoError(t, err, "good.xml should exist")
-
-	// Publisher invoked only for good source.
-	mu.Lock()
-	defer mu.Unlock()
-	require.Len(t, calls, 1)
-	assert.Equal(t, "krss/good.xml", calls[0][3])
 }
 
 // ---- Test 3: pubDate fallback and preservation across runs ----
@@ -286,7 +244,7 @@ func TestRunSources_PubDateFallback(t *testing.T) {
 
 	// First run with now=T1.
 	srcs1 := []sourceWithFeed{{Source: mkSrc("nodate"), Meta: meta}}
-	results1 := runSources(context.Background(), srcs1, st, outputDir, nil, T1, nil)
+	results1 := runSources(context.Background(), srcs1, st, outputDir, T1, nil)
 	require.Len(t, results1, 1)
 	require.NoError(t, results1[0].Err)
 
@@ -306,7 +264,7 @@ func TestRunSources_PubDateFallback(t *testing.T) {
 
 	// Second run with now=T2 (state file now has the GUID).
 	srcs2 := []sourceWithFeed{{Source: mkSrc("nodate"), Meta: meta}}
-	results2 := runSources(context.Background(), srcs2, st, outputDir, nil, T2, nil)
+	results2 := runSources(context.Background(), srcs2, st, outputDir, T2, nil)
 	require.Len(t, results2, 1)
 	require.NoError(t, results2[0].Err)
 
@@ -338,9 +296,6 @@ func TestRunCmd_SourceFilter(t *testing.T) {
 	cfgYAML := fmt.Sprintf(`
 output_dir: %s
 state_dir: %s
-publish:
-  target: r2
-  bucket: krss-test
 sources:
   - name: source-a
     type: html_list
@@ -395,7 +350,7 @@ sources:
 	// Run only source-a; source-b's output must NOT exist.
 	st := store.New(stateDir)
 	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
-	results := runSources(context.Background(), filtered, st, outputDir, nil, now, nil)
+	results := runSources(context.Background(), filtered, st, outputDir, now, nil)
 	require.Len(t, results, 1)
 	assert.NoError(t, results[0].Err)
 
@@ -430,7 +385,7 @@ func TestRunSources_CompositeDedup(t *testing.T) {
 	st := store.New(stateDir)
 	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
 
-	results := runSources(context.Background(), srcs, st, outputDir, nil, now, nil)
+	results := runSources(context.Background(), srcs, st, outputDir, now, nil)
 	require.Len(t, results, 1)
 	assert.NoError(t, results[0].Err)
 
@@ -464,7 +419,7 @@ func TestRunSources_ExitCode(t *testing.T) {
 
 	st := store.New(filepath.Join(tmpDir, "state"))
 	now := time.Now()
-	results := runSources(context.Background(), srcs, st, filepath.Join(tmpDir, "output"), nil, now, nil)
+	results := runSources(context.Background(), srcs, st, filepath.Join(tmpDir, "output"), now, nil)
 
 	require.Len(t, results, 1)
 	assert.Error(t, results[0].Err, "failed source should have non-nil Err")
@@ -511,7 +466,7 @@ func TestRunSources_PanicIsolation(t *testing.T) {
 
 	// Must not panic — defer/recover in runOneSource should catch it.
 	require.NotPanics(t, func() {
-		results := runSources(context.Background(), srcs, st, outputDir, nil, now, nil)
+		results := runSources(context.Background(), srcs, st, outputDir, now, nil)
 		require.Len(t, results, 2)
 
 		// panicker is FAILED.

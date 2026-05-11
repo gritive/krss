@@ -26,8 +26,6 @@ func TestLoad_ValidYAML(t *testing.T) {
 
 	assert.Equal(t, "/var/lib/krss/feeds", cfg.OutputDir)
 	assert.Equal(t, "/var/lib/krss/state", cfg.StateDir)
-	assert.Equal(t, "r2", cfg.Publish.Target)
-	assert.Equal(t, "krss", cfg.Publish.Bucket)
 	require.Len(t, cfg.Sources, 2)
 
 	// kstartup — composite
@@ -99,9 +97,6 @@ func TestLoad_CompositeMemberOverride(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: comp
     feed:
@@ -139,9 +134,6 @@ func TestLoad_CompositeNoMemberDefaults(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: comp
     feed:
@@ -184,9 +176,6 @@ func TestLoad_FileNotFound(t *testing.T) {
 func TestValidate_MissingOutputDir(t *testing.T) {
 	const src = `
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -201,37 +190,11 @@ sources:
 	assert.ErrorContains(t, err, "output_dir")
 }
 
-// TestValidate_PublishTargetNotR2 checks that publish.target must be "r2".
-func TestValidate_PublishTargetNotR2(t *testing.T) {
-	const src = `
-output_dir: /out
-state_dir: /state
-publish:
-  target: s3
-  bucket: b
-sources:
-  - name: s
-    feed:
-      title: "T"
-    type: html_list
-    url: "https://example.com"
-    row: "tr"
-    title: "td"
-`
-	_, err := loadFromString(t, src)
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "r2")
-	assert.ErrorContains(t, err, "publish.target")
-}
-
 // TestValidate_DuplicateSourceNames checks the duplicate name error.
 func TestValidate_DuplicateSourceNames(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: dup
     feed:
@@ -260,9 +223,6 @@ func TestValidate_HTMLList_MissingURL(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -282,9 +242,6 @@ func TestValidate_HTMLList_MissingRow(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -304,9 +261,6 @@ func TestValidate_HTMLList_MissingTitle(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -326,9 +280,6 @@ func TestValidate_HTMLList_DateWithoutFormat(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -351,9 +302,6 @@ func TestValidate_Composite_ZeroMembers(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: comp
     feed:
@@ -376,9 +324,6 @@ func TestValidate_Composite_MemberMissingTitle(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: comp
     feed:
@@ -400,9 +345,6 @@ func TestValidate_Link_ExtractWithoutTemplate(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -425,9 +367,6 @@ sources:
 // TestValidate_MultipleErrors checks that multiple errors are collected and all reported.
 func TestValidate_MultipleErrors(t *testing.T) {
 	const src = `
-publish:
-  target: gcs
-  bucket: b
 sources:
   - name: s
     feed:
@@ -439,12 +378,11 @@ sources:
 `
 	_, err := loadFromString(t, src)
 	require.Error(t, err)
-	// Both output_dir and state_dir missing; publish.target wrong.
+	// Both output_dir and state_dir missing.
 	assert.ErrorContains(t, err, "output_dir")
 	assert.ErrorContains(t, err, "state_dir")
-	assert.ErrorContains(t, err, "r2")
-	// errors.Join puts each error on its own line; expect at least 3.
-	assert.GreaterOrEqual(t, strings.Count(err.Error(), "\n")+1, 3)
+	// errors.Join puts each error on its own line; expect at least 2.
+	assert.GreaterOrEqual(t, strings.Count(err.Error(), "\n")+1, 2)
 }
 
 // TestParse_UnknownTopLevelKey checks that a bogus top-level key is rejected.
@@ -453,9 +391,6 @@ func TestParse_UnknownTopLevelKey(t *testing.T) {
 output_dir: /out
 state_dir: /state
 bogus_top_level: nope
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -475,9 +410,6 @@ func TestParse_UnknownSourceKey(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -498,9 +430,6 @@ func TestValidate_HTMLList_RejectsMembers(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: s
     feed:
@@ -524,9 +453,6 @@ func TestValidate_Composite_RejectsInlineFetchFields(t *testing.T) {
 	const src = `
 output_dir: /out
 state_dir: /state
-publish:
-  target: r2
-  bucket: b
 sources:
   - name: comp
     feed:

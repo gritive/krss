@@ -11,7 +11,6 @@ import (
 	"github.com/gritive/krss/internal/config"
 	"github.com/gritive/krss/internal/feed"
 	"github.com/gritive/krss/internal/model"
-	"github.com/gritive/krss/internal/publish"
 	"github.com/gritive/krss/internal/source"
 	"github.com/gritive/krss/internal/store"
 	"github.com/spf13/cobra"
@@ -39,13 +38,11 @@ var runCmd = &cobra.Command{
 
 func init() {
 	runCmd.Flags().StringSlice("source", nil, "only run the named source(s) (may be repeated)")
-	runCmd.Flags().Bool("publish", false, "upload generated feeds to R2 via wrangler")
 }
 
 func runRunE(cmd *cobra.Command, args []string) error {
 	cfgPath, _ := cmd.Root().PersistentFlags().GetString("config")
 	sourceNames, _ := cmd.Flags().GetStringSlice("source")
-	doPublish, _ := cmd.Flags().GetBool("publish")
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -67,12 +64,7 @@ func runRunE(cmd *cobra.Command, args []string) error {
 	now := time.Now()
 	st := store.New(cfg.StateDir)
 
-	var pub *publish.Publisher
-	if doPublish {
-		pub = publish.New(cfg.Publish.Bucket)
-	}
-
-	results := runSources(cmd.Context(), srcs, st, cfg.OutputDir, pub, now, slog.Default())
+	results := runSources(cmd.Context(), srcs, st, cfg.OutputDir, now, slog.Default())
 
 	// Print per-source summary to stderr.
 	nFailed := 0
@@ -145,15 +137,14 @@ func filterSources(srcs []sourceWithFeed, names []string) ([]sourceWithFeed, err
 	return result, nil
 }
 
-// runSources fetches each source, writes its feed, updates state, and
-// optionally uploads. One source's failure does not stop the others.
-// pub == nil means no upload. logger == nil falls back to slog.Default().
+// runSources fetches each source, writes its feed, and updates state.
+// One source's failure does not stop the others.
+// logger == nil falls back to slog.Default().
 func runSources(
 	ctx context.Context,
 	srcs []sourceWithFeed,
 	st *store.Store,
 	outputDir string,
-	pub *publish.Publisher,
 	now time.Time,
 	logger *slog.Logger,
 ) []SourceResult {
@@ -169,23 +160,21 @@ func runSources(
 	results := make([]SourceResult, 0, len(srcs))
 
 	for _, sf := range srcs {
-		r := runOneSource(ctx, sf, st, outputDir, pub, now, logger)
+		r := runOneSource(ctx, sf, st, outputDir, now, logger)
 		results = append(results, r)
 	}
 	return results
 }
 
 // runOneSource handles a single source's full pipeline step: fetch → merge →
-// patch pubDates → generate feed → write file → save state → (optionally)
-// upload. Any error results in a SourceResult with a non-nil Err; a panic is
-// also recovered and recorded as a failure so one broken source cannot kill the
-// loop.
+// patch pubDates → generate feed → write file → save state. Any error results
+// in a SourceResult with a non-nil Err; a panic is also recovered and recorded
+// as a failure so one broken source cannot kill the loop.
 func runOneSource(
 	ctx context.Context,
 	sf sourceWithFeed,
 	st *store.Store,
 	outputDir string,
-	pub *publish.Publisher,
 	now time.Time,
 	logger *slog.Logger,
 ) (result SourceResult) {
@@ -253,15 +242,6 @@ func runOneSource(
 		result.Err = fmt.Errorf("save state: %w", err)
 		logger.Error("save state failed", "source", name, "err", err)
 		return
-	}
-
-	// 8. Optionally publish.
-	if pub != nil {
-		if err := pub.Upload(ctx, name+".xml", outPath); err != nil {
-			result.Err = fmt.Errorf("upload: %w", err)
-			logger.Error("upload failed", "source", name, "err", err)
-			return
-		}
 	}
 
 	// Success.
