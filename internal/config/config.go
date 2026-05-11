@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -156,31 +157,38 @@ func normalizeSpec(spec *HTMLListSpec) {
 	}
 }
 
-// Load reads a YAML config file at path, applies defaults, and validates it.
-// It returns the parsed *Config or an error with context (filename + cause).
+// Load reads a YAML config file at path and parses it via Parse, wrapping any
+// error with the file path for context.
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("config: read %q: %w", path, err)
 	}
+	cfg, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("config %q: %w", path, err)
+	}
+	return cfg, nil
+}
 
+// Parse parses YAML config bytes, applies defaults, and validates the result.
+// Unknown YAML keys are rejected. It returns the parsed *Config or an error.
+func Parse(data []byte) (*Config, error) {
 	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("config: parse %q: %w", path, err)
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("parse: %w", err)
 	}
 
 	applyDefaults(&cfg)
 
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("config: %q is invalid: %w", path, err)
+		return nil, fmt.Errorf("invalid: %w", err)
 	}
 
 	return &cfg, nil
 }
-
-// ApplyDefaultsForTest is an exported wrapper around applyDefaults for use in
-// tests that need to parse config from strings without going through Load.
-func ApplyDefaultsForTest(cfg *Config) { applyDefaults(cfg) }
 
 // applyDefaults fills in default values after parsing, before validation.
 //
@@ -236,7 +244,7 @@ func validateSource(i int, src Source, seen map[string]int) []error {
 	if src.Name == "" {
 		errs = append(errs, fmt.Errorf("source[%d]: name is required", i))
 	} else if prev, dup := seen[src.Name]; dup {
-		errs = append(errs, fmt.Errorf("source %q: duplicate name (also at index %d)", src.Name, prev))
+		errs = append(errs, fmt.Errorf("source[%d]: duplicate name %q (first occurrence at index %d)", i, src.Name, prev))
 	} else {
 		seen[src.Name] = i
 	}
@@ -251,8 +259,14 @@ func validateSource(i int, src Source, seen map[string]int) []error {
 
 	switch src.Type {
 	case "html_list":
+		if len(src.Members) > 0 || src.MemberDefaults != nil {
+			errs = append(errs, fmt.Errorf("source %q: html_list type does not use members/member_defaults", src.Name))
+		}
 		errs = append(errs, validateHTMLListSpec(src.Name, "", src.HTMLListSpec)...)
 	case "composite":
+		if inlineHTMLListSpecSet(src.HTMLListSpec) {
+			errs = append(errs, fmt.Errorf("source %q: composite type does not use top-level url/row/title/date/date_format/link/max_pages/min_items — put them under members or member_defaults", src.Name))
+		}
 		if len(src.Members) == 0 {
 			errs = append(errs, fmt.Errorf("source %q: composite must have at least one member", src.Name))
 		}
@@ -271,6 +285,15 @@ func validateSource(i int, src Source, seen map[string]int) []error {
 	}
 
 	return errs
+}
+
+// inlineHTMLListSpecSet reports whether any field of an HTMLListSpec embedded
+// inline in a Source was set. Used to detect fetch-spec fields written under a
+// composite source, where they would be silently ignored.
+func inlineHTMLListSpecSet(spec HTMLListSpec) bool {
+	return spec.URL != "" || spec.Row != "" || spec.Title != "" ||
+		spec.Date != "" || spec.DateFormat != "" || spec.Link != nil ||
+		spec.MaxPages != 0 || spec.MinItems != 0
 }
 
 // validateHTMLListSpec validates the required fields of an HTMLListSpec.

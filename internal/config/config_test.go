@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gritive/krss/internal/config"
@@ -9,19 +10,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// loadFromString parses YAML config from a string for use in negative tests.
+// loadFromString runs the real Parse pipeline (parse → defaults → validate) on
+// a YAML string, for use in negative tests.
 func loadFromString(t *testing.T, s string) (*config.Config, error) {
 	t.Helper()
-	var cfg config.Config
-	if err := yaml.Unmarshal([]byte(s), &cfg); err != nil {
-		return nil, err
-	}
-	// Mirror what Load does after parse: apply defaults then validate.
-	config.ApplyDefaultsForTest(&cfg)
-	if err := cfg.Validate(); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
+	return config.Parse([]byte(s))
 }
 
 // TestLoad_ValidYAML checks that the testdata/valid.yaml loads successfully and
@@ -228,6 +221,7 @@ sources:
 	_, err := loadFromString(t, src)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "r2")
+	assert.ErrorContains(t, err, "publish.target")
 }
 
 // TestValidate_DuplicateSourceNames checks the duplicate name error.
@@ -258,6 +252,7 @@ sources:
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "dup")
 	assert.ErrorContains(t, err, "duplicate")
+	assert.ErrorContains(t, err, "source[1]")
 }
 
 // TestValidate_HTMLList_MissingURL checks that html_list requires url.
@@ -448,6 +443,106 @@ sources:
 	assert.ErrorContains(t, err, "output_dir")
 	assert.ErrorContains(t, err, "state_dir")
 	assert.ErrorContains(t, err, "r2")
+	// errors.Join puts each error on its own line; expect at least 3.
+	assert.GreaterOrEqual(t, strings.Count(err.Error(), "\n")+1, 3)
+}
+
+// TestParse_UnknownTopLevelKey checks that a bogus top-level key is rejected.
+func TestParse_UnknownTopLevelKey(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+bogus_top_level: nope
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "bogus_top_level")
+}
+
+// TestParse_UnknownSourceKey checks that a bogus key under a source is rejected.
+func TestParse_UnknownSourceKey(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row_selector: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "row_selector")
+}
+
+// TestValidate_HTMLList_RejectsMembers checks that an html_list source using
+// members/member_defaults is rejected.
+func TestValidate_HTMLList_RejectsMembers(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+    members:
+      - url: "https://example.com/x"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "s"`)
+	assert.ErrorContains(t, err, "members")
+}
+
+// TestValidate_Composite_RejectsInlineFetchFields checks that a composite source
+// with top-level fetch-spec fields is rejected.
+func TestValidate_Composite_RejectsInlineFetchFields(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  target: r2
+  bucket: b
+sources:
+  - name: comp
+    feed:
+      title: "T"
+    type: composite
+    url: "https://example.com"
+    member_defaults:
+      row: ".row"
+      title: "h3"
+    members:
+      - url: "https://example.com/a"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "comp"`)
+	assert.ErrorContains(t, err, "composite type does not use")
 }
 
 // TestLinkSpec_BareString verifies that a bare string link parses to {Selector: ...}.
