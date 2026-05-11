@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -93,10 +94,11 @@ func TestHTMLListSource_KstartupStyle(t *testing.T) {
 	assert.Equal(t, "2026-05-12T00:00:00+09:00", items[1].PubDate.Format(time.RFC3339))
 	assert.Equal(t, "2026-05-13T00:00:00+09:00", items[2].PubDate.Format(time.RFC3339))
 
-	// GUID == normalizeURL(link)
-	for _, item := range items {
-		assert.Equal(t, normalizeURL(item.Link), item.GUID)
-	}
+	// GUID: for extract+template links the URL is already canonical (no page
+	// param, single sorted param), so GUID == Link. Pin the literal.
+	assert.Equal(t, "https://example.gov/view?pbancSn=101", items[0].GUID)
+	assert.Equal(t, "https://example.gov/view?pbancSn=102", items[1].GUID)
+	assert.Equal(t, "https://example.gov/view?pbancSn=103", items[2].GUID)
 
 	// Description is non-empty and whitespace-collapsed (no multiple spaces)
 	for _, item := range items {
@@ -416,4 +418,113 @@ func TestNormalizeURL(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// Test 10: substituteTemplate handles {1}..{10} without corruption.
+func TestSubstituteTemplate(t *testing.T) {
+	// matches[0] is the full match; matches[1..10] are the groups.
+	matches := []string{
+		"full", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "g9", "g10",
+	}
+	require.Len(t, matches, 11)
+
+	got := substituteTemplate("https://x/?a={1}&b={10}&c={2}", matches)
+	assert.Equal(t, "https://x/?a=g1&b=g10&c=g2", got)
+
+	// Out-of-range / unknown placeholders are left untouched.
+	got = substituteTemplate("a={1}&z={99}", []string{"full", "v1"})
+	assert.Equal(t, "a=v1&z={99}", got)
+
+	// No placeholders → returned verbatim.
+	assert.Equal(t, "https://x/static", substituteTemplate("https://x/static", matches))
+}
+
+// Test 11: buildPageURL behavior.
+func TestBuildPageURL(t *testing.T) {
+	// p == 1 → unchanged (string identity, no parse/re-encode).
+	got, err := buildPageURL("https://x/list?foo=bar", 1)
+	require.NoError(t, err)
+	assert.Equal(t, "https://x/list?foo=bar", got)
+
+	// p == 2 → page=2 added.
+	got, err = buildPageURL("https://x/list?foo=bar", 2)
+	require.NoError(t, err)
+	u, err := url.Parse(got)
+	require.NoError(t, err)
+	assert.Equal(t, "2", u.Query().Get("page"))
+	assert.Equal(t, "bar", u.Query().Get("foo"))
+
+	// Existing page=1 → replaced with page=2.
+	got, err = buildPageURL("https://x/list?page=1&foo=bar", 3)
+	require.NoError(t, err)
+	u, err = url.Parse(got)
+	require.NoError(t, err)
+	assert.Equal(t, "3", u.Query().Get("page"))
+	assert.Equal(t, "bar", u.Query().Get("foo"))
+}
+
+// Test 12: multi-page fetch — second request carries page=2, items from both
+// pages are returned, and a row shared across pages is deduped.
+func TestHTMLListSource_MultiPage(t *testing.T) {
+	// Shared row id=10 appears on both pages.
+	page1 := `<!DOCTYPE html><html><body>
+<div class="row"><a href="/view?id=10"><h3>공유 항목</h3></a></div>
+<div class="row"><a href="/view?id=1"><h3>1페이지 항목 A</h3></a></div>
+</body></html>`
+	page2 := `<!DOCTYPE html><html><body>
+<div class="row"><a href="/view?id=10"><h3>공유 항목</h3></a></div>
+<div class="row"><a href="/view?id=2"><h3>2페이지 항목 B</h3></a></div>
+</body></html>`
+
+	var requestedURLs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedURLs = append(requestedURLs, r.URL.String())
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Query().Get("page") == "2" {
+			fmt.Fprint(w, page2)
+		} else {
+			fmt.Fprint(w, page1)
+		}
+	}))
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:   srv.URL,
+		Row:   ".row",
+		Title: "h3",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+		},
+		MaxPages: 2,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("multipage-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err)
+
+	// Two requests; second one has page=2.
+	require.Len(t, requestedURLs, 2)
+	assert.NotContains(t, requestedURLs[0], "page=2")
+	assert.Contains(t, requestedURLs[1], "page=2")
+
+	// Shared + A + B = 3 unique items (shared row deduped across pages).
+	require.Len(t, items, 3)
+	titles := []string{items[0].Title, items[1].Title, items[2].Title}
+	assert.Contains(t, titles, "공유 항목")
+	assert.Contains(t, titles, "1페이지 항목 A")
+	assert.Contains(t, titles, "2페이지 항목 B")
+
+	// "공유 항목" appears exactly once.
+	count := 0
+	for _, tt := range titles {
+		if tt == "공유 항목" {
+			count++
+		}
+	}
+	assert.Equal(t, 1, count, "shared row should be deduped across pages")
 }

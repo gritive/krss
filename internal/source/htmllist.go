@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -125,6 +126,9 @@ func (s *HTMLListSource) Fetch(ctx context.Context) ([]model.Item, error) {
 // buildPageURL returns the URL for the given page number.
 // For p == 1, it returns the URL as-is.
 // For p > 1, it sets/replaces the "page" query parameter.
+//
+// The "page" parameter name is coupled with normalizeURL, which strips the
+// same parameter so GUIDs stay stable across pagination — keep them in sync.
 func buildPageURL(rawURL string, p int) (string, error) {
 	if p == 1 {
 		return rawURL, nil
@@ -134,7 +138,7 @@ func buildPageURL(rawURL string, p int) (string, error) {
 		return "", err
 	}
 	q := u.Query()
-	q.Set("page", fmt.Sprintf("%d", p))
+	q.Set("page", strconv.Itoa(p))
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
@@ -148,11 +152,13 @@ func (s *HTMLListSource) fetchPage(ctx context.Context, pageURL string) (io.Read
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
-			backoff := base * time.Duration(1<<uint(attempt-1)) // base, 2*base
+			backoff := base * time.Duration(1<<(attempt-1)) // base, 2*base
+			timer := time.NewTimer(backoff)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return nil, fmt.Errorf("source %q: %w", s.name, ctx.Err())
-			case <-time.After(backoff):
+			case <-timer.C:
 			}
 		}
 
@@ -241,11 +247,7 @@ func (s *HTMLListSource) parseItems(body io.Reader, pageURLStr string, extractRe
 				log.Warn("link did not match extract pattern", "source", s.name, "raw", raw, "pattern", spec.Link.Extract)
 				return
 			}
-			tmpl := spec.Link.Template
-			for i := 1; i < len(matches); i++ {
-				tmpl = strings.ReplaceAll(tmpl, fmt.Sprintf("{%d}", i), matches[i])
-			}
-			detailURL = tmpl
+			detailURL = substituteTemplate(spec.Link.Template, matches)
 		} else {
 			// Resolve relative link against page URL.
 			resolved, err := pageURL.Parse(raw)
@@ -273,6 +275,9 @@ func (s *HTMLListSource) parseItems(body io.Reader, pageURLStr string, extractRe
 		}
 
 		// --- Description ---
+		// Intentionally the whole row's visible text (title + date + the rest),
+		// whitespace-collapsed. v1 has no separate description selector — don't
+		// "fix" this to be title-only.
 		description := strings.Join(strings.Fields(row.Text()), " ")
 
 		// --- GUID ---
@@ -291,6 +296,23 @@ func (s *HTMLListSource) parseItems(body io.Reader, pageURLStr string, extractRe
 	return items, nil
 }
 
+// substituteTemplate replaces {1}, {2}, ... placeholders in tmpl with the
+// corresponding regexp submatches (matches[1], matches[2], ...). It does a
+// single pass so that {10} is not corrupted by an earlier {1} substitution.
+func substituteTemplate(tmpl string, matches []string) string {
+	return placeholderRe.ReplaceAllStringFunc(tmpl, func(ph string) string {
+		// ph is like "{3}"; parse the index between the braces.
+		n, err := strconv.Atoi(ph[1 : len(ph)-1])
+		if err != nil || n < 1 || n >= len(matches) {
+			return ph // leave unknown / out-of-range placeholders untouched
+		}
+		return matches[n]
+	})
+}
+
+// placeholderRe matches {N} template placeholders (N a positive integer).
+var placeholderRe = regexp.MustCompile(`\{(\d+)\}`)
+
 // normalizeURL produces a stable GUID from a URL by sorting query parameters
 // by key and dropping the "page" parameter. If the URL cannot be parsed,
 // it is returned unchanged.
@@ -301,6 +323,8 @@ func normalizeURL(rawURL string) string {
 	}
 
 	q := u.Query()
+	// Drop "page" so GUIDs are stable across pagination. The parameter name
+	// is coupled with buildPageURL, which sets the same one — keep in sync.
 	q.Del("page")
 
 	// Sort keys and re-encode deterministically.
