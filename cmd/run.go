@@ -43,20 +43,24 @@ func init() {
 func runRunE(cmd *cobra.Command, args []string) error {
 	cfgPath, _ := cmd.Root().PersistentFlags().GetString("config")
 	sourceNames, _ := cmd.Flags().GetStringSlice("source")
+	errOut := cmd.ErrOrStderr()
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
+		fmt.Fprintln(errOut, err)
 		return err
 	}
 
 	srcs, err := buildSources(cfg)
 	if err != nil {
+		fmt.Fprintln(errOut, err)
 		return err
 	}
 
 	if len(sourceNames) > 0 {
 		srcs, err = filterSources(srcs, sourceNames)
 		if err != nil {
+			fmt.Fprintln(errOut, err)
 			return err
 		}
 	}

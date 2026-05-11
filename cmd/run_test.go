@@ -199,9 +199,12 @@ func TestRunSources_Isolation(t *testing.T) {
 	assert.Equal(t, "good", results[1].Name)
 	assert.Equal(t, 3, results[1].Items)
 
-	// bad source output file must NOT exist.
+	// bad source output file and state file must NOT exist (st.Save is gated
+	// behind every prior step, so a failed fetch leaves "last good" untouched).
 	_, err := os.Stat(filepath.Join(outputDir, "bad.xml"))
 	assert.True(t, os.IsNotExist(err), "bad.xml should not exist")
+	_, err = os.Stat(filepath.Join(stateDir, "bad.json"))
+	assert.True(t, os.IsNotExist(err), "bad.json should not exist")
 
 	// good source output file must exist.
 	_, err = os.Stat(filepath.Join(outputDir, "good.xml"))
@@ -478,9 +481,11 @@ func TestRunSources_PanicIsolation(t *testing.T) {
 		assert.Equal(t, 3, results[1].Items)
 	})
 
-	// Safe source's file must exist; panicker's must not.
+	// Safe source's file must exist; panicker's file and state must not.
 	_, err := os.Stat(filepath.Join(outputDir, "safe.xml"))
 	assert.NoError(t, err, "safe.xml should exist")
 	_, err = os.Stat(filepath.Join(outputDir, "panicker.xml"))
 	assert.True(t, os.IsNotExist(err), "panicker.xml should not exist")
+	_, err = os.Stat(filepath.Join(stateDir, "panicker.json"))
+	assert.True(t, os.IsNotExist(err), "panicker.json should not exist")
 }
