@@ -29,7 +29,7 @@ func (c *CompositeSource) Name() string {
 // Fetch fetches items from each member in order, concatenates them, and
 // de-duplicates by GUID (first occurrence wins). If a member returns an error,
 // Fetch returns immediately with a wrapped error — no items are returned.
-// An empty members list returns nil, nil (no panic).
+// An empty members list returns an empty (non-nil) slice and nil error; no panic.
 func (c *CompositeSource) Fetch(ctx context.Context) ([]model.Item, error) {
 	var all []model.Item
 	for _, m := range c.members {
