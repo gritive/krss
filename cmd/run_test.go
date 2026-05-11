@@ -479,3 +479,53 @@ func TestRunSources_ExitCode(t *testing.T) {
 	assert.Equal(t, 1, nFailed)
 	assert.Error(t, fmt.Errorf("%d of %d sources failed", nFailed, len(results)))
 }
+
+// ---- Test 7: Panic recovery — one source panics, the other still succeeds ----
+
+// panicSource is a test double that panics in Fetch.
+type panicSource struct{ name string }
+
+func (p *panicSource) Name() string { return p.name }
+func (p *panicSource) Fetch(_ context.Context) ([]model.Item, error) {
+	panic("test panic from " + p.name)
+}
+
+func TestRunSources_PanicIsolation(t *testing.T) {
+	goodSrv := serveFile(t, "simple.html")
+	defer goodSrv.Close()
+
+	tmpDir := t.TempDir()
+	outputDir := filepath.Join(tmpDir, "output")
+	stateDir := filepath.Join(tmpDir, "state")
+
+	goodSpec := simpleSpec(goodSrv.URL)
+	goodSrc := newFastSource("safe", goodSpec, goodSrv)
+
+	srcs := []sourceWithFeed{
+		{Source: &panicSource{name: "panicker"}, Meta: model.FeedMeta{Title: "Panic", Link: "http://x"}},
+		{Source: goodSrc, Meta: model.FeedMeta{Title: "Safe", Link: goodSrv.URL, Description: "ok"}},
+	}
+
+	st := store.New(stateDir)
+	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
+
+	// Must not panic — defer/recover in runOneSource should catch it.
+	require.NotPanics(t, func() {
+		results := runSources(context.Background(), srcs, st, outputDir, nil, now, nil)
+		require.Len(t, results, 2)
+
+		// panicker is FAILED.
+		assert.Error(t, results[0].Err)
+		assert.Contains(t, results[0].Err.Error(), "panic")
+
+		// safe source succeeded.
+		assert.NoError(t, results[1].Err)
+		assert.Equal(t, 3, results[1].Items)
+	})
+
+	// Safe source's file must exist; panicker's must not.
+	_, err := os.Stat(filepath.Join(outputDir, "safe.xml"))
+	assert.NoError(t, err, "safe.xml should exist")
+	_, err = os.Stat(filepath.Join(outputDir, "panicker.xml"))
+	assert.True(t, os.IsNotExist(err), "panicker.xml should not exist")
+}

@@ -11,15 +11,24 @@ import (
 
 	"github.com/gritive/krss/internal/config"
 	"github.com/gritive/krss/internal/source"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// execRoot runs the cobra root command with the given args string (space-separated
-// tokens), capturing stdout and returning any error.
+// execRoot runs the cobra root command with the given args, capturing stdout+stderr
+// and returning any error. It resets all flag values so tests don't bleed into
+// each other (e.g. a previous test setting --live=true must not affect the next).
 func execRoot(t *testing.T, args ...string) (stdout string, err error) {
 	t.Helper()
-	// Reset flags between runs so tests don't interfere.
+	// Reset flag values on every command so that flag state from a prior test
+	// call can't leak into this one.
+	for _, cmd := range []*cobra.Command{rootCmd, runCmd, listCmd, validateCmd} {
+		cmd.Flags().Visit(func(f *pflag.Flag) { f.Value.Set(f.DefValue) })
+		cmd.PersistentFlags().Visit(func(f *pflag.Flag) { f.Value.Set(f.DefValue) })
+	}
+
 	var buf bytes.Buffer
 	rootCmd.SetOut(&buf)
 	rootCmd.SetErr(&buf)
