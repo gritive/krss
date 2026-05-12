@@ -31,8 +31,9 @@ locations come from `output_dir:`/`state_dir:` in your `config.yaml` — point t
 | `KRSS_BUCKET` | Cloudflare R2 bucket name (templated into the unit) |
 | `CLOUDFLARE_API_TOKEN` | optional; if unset, `wrangler login` must be done on the host |
 
-`config.yaml` must exist in the repo root (copy from `config.example.yaml`, edit, verify
-with `krss validate --live --config config.yaml`). It is git-ignored.
+`config.yaml` in the repo root is the config that gets copied to the host (it's tracked
+in git). Set its `output_dir:`/`state_dir:` to paths under `$KRSS_DEPLOY_PATH`, adjust
+selectors, and verify with `krss validate --live --config config.yaml`.
 
 ## Direct invocation / options
 

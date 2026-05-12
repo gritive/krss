@@ -18,13 +18,17 @@ ansible-based deploy below you don't need `make install`.
 
 ## Configuration
 
-Copy `config.example.yaml` and adjust it for your environment:
+The live config is `config.yaml` in the repo root (tracked in git — `make run`,
+`make deploy`, and the systemd unit all use it). `config.example.yaml` is a
+heavily-commented reference. After editing `config.yaml`:
 
 ```sh
-cp config.example.yaml config.yaml
-$EDITOR config.yaml
-krss validate --config config.yaml
+krss validate --config config.yaml          # parse + validate
+krss validate --live --config config.yaml   # also fetch each source, report counts
 ```
+
+For a deploy host, set `output_dir:`/`state_dir:` to paths under your
+`$KRSS_DEPLOY_PATH` (e.g. `$KRSS_DEPLOY_PATH/feeds`, `$KRSS_DEPLOY_PATH/state`).
 
 ### Schema overview
 
@@ -139,8 +143,8 @@ make deploy
 ```
 
 The deployed service uses `$KRSS_DEPLOY_PATH/config.yaml` as its config and
-writes feeds/state under the paths set in that file. `config.yaml` is
-git-ignored — keep your live config local; start from `config.example.yaml`.
+writes feeds/state under the paths set in that file (the repo's `config.yaml`
+is copied to the host — adjust its `output_dir:`/`state_dir:` for the deploy path).
 The systemd-install step needs root on the target (`become`); pass
 `ARGS=--ask-become-pass` if needed, or `ARGS=-e krss_install_systemd=false` to
 skip it and wire the schedule yourself. See [`deploy/README.md`](deploy/README.md).

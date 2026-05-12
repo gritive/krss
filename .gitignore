@@ -1,5 +1,3 @@
 CONTEXT.md
 docs/adr
 /bin/
-# Your live config (selectors, paths, bucket). Start from config.example.yaml.
-/config.yaml
