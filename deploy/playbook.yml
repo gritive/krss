@@ -1,0 +1,103 @@
+---
+# Deploy krss to a single Linux host.
+#
+# Run via `make deploy` (which cross-compiles bin/krss-linux-amd64 first and
+# passes it as `krss_linux_binary`), or directly:
+#
+#   ansible-playbook -i "$KRSS_DEPLOY_HOST," -u "$KRSS_DEPLOY_USER" \
+#       -e krss_linux_binary=bin/krss-linux-amd64 deploy/playbook.yml
+#
+# Required environment on the machine running ansible:
+#   KRSS_DEPLOY_HOST   target host (the -i inventory)
+#   KRSS_DEPLOY_USER   ssh user on the target (the -u user); the service runs as this user
+#   KRSS_DEPLOY_PATH   directory on the target to deploy into (binary, scripts, config, state, feeds)
+#   KRSS_BUCKET        Cloudflare R2 bucket name (templated into the systemd unit)
+# Optional:
+#   CLOUDFLARE_API_TOKEN  if set, written to <path>/wrangler.env (0600) and referenced
+#                         by the unit's EnvironmentFile (otherwise rely on `wrangler login`)
+#
+# Overridable vars (pass with -e or set in the env): krss_install_systemd (default true),
+# krss_oncalendar (default "*-*-* 07:00:00"), krss_extra_path.
+
+- hosts: all
+  gather_facts: false
+  vars:
+    krss_deploy_path: "{{ lookup('env', 'KRSS_DEPLOY_PATH') | mandatory }}"
+    krss_deploy_user: "{{ ansible_user | default(lookup('env', 'KRSS_DEPLOY_USER')) }}"
+    krss_bucket: "{{ lookup('env', 'KRSS_BUCKET') | mandatory }}"
+    krss_cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') | default('', true) }}"
+    krss_install_systemd: true
+    krss_oncalendar: "*-*-* 07:00:00"
+    # Extra directories prepended to PATH in the systemd unit (e.g. a node bin dir for wrangler).
+    krss_extra_path: ""
+    # Path to the cross-compiled binary on the control machine. Set by `make deploy`.
+    krss_linux_binary: "bin/krss-linux-amd64"
+
+  tasks:
+    - name: Ensure deploy directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ krss_deploy_path }}"
+        - "{{ krss_deploy_path }}/feeds"
+        - "{{ krss_deploy_path }}/state"
+
+    - name: Copy krss binary
+      ansible.builtin.copy:
+        src: "{{ krss_linux_binary }}"   # absolute path, set by `make deploy`
+        dest: "{{ krss_deploy_path }}/krss"
+        mode: "0755"
+
+    - name: Copy run.sh / publish.sh
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/{{ item }}"
+        dest: "{{ krss_deploy_path }}/{{ item }}"
+        mode: "0755"
+      loop:
+        - run.sh
+        - publish.sh
+
+    - name: Copy config.yaml
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../config.yaml"
+        dest: "{{ krss_deploy_path }}/config.yaml"
+        mode: "0644"
+
+    - name: Write wrangler.env (only if CLOUDFLARE_API_TOKEN is set)
+      ansible.builtin.copy:
+        content: "CLOUDFLARE_API_TOKEN={{ krss_cloudflare_api_token }}\n"
+        dest: "{{ krss_deploy_path }}/wrangler.env"
+        mode: "0600"
+      when: krss_cloudflare_api_token | length > 0
+
+    # --- systemd timer (optional; needs root on the target) ---------------
+    - name: Install systemd unit files
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+      loop:
+        - krss.service
+        - krss.timer
+      become: true
+      when: krss_install_systemd | bool
+      notify: reload systemd
+
+    - name: Flush handlers (reload systemd before enabling)
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start krss.timer
+      ansible.builtin.systemd:
+        name: krss.timer
+        enabled: true
+        state: started
+      become: true
+      when: krss_install_systemd | bool
+
+  handlers:
+    - name: reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+      become: true

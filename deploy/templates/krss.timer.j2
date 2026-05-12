@@ -1,0 +1,12 @@
+[Unit]
+Description=Run krss daily
+
+[Timer]
+# Server-local time. For an explicit timezone on systemd >= v252, append it:
+#   OnCalendar=*-*-* 07:00:00 Asia/Seoul
+OnCalendar={{ krss_oncalendar }}
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

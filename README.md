@@ -4,20 +4,17 @@ krss scrapes Korean government announcement pages (K-Startup, TIPS, etc.) and
 produces standard RSS feeds that are uploaded to a Cloudflare R2 bucket. It is
 designed to run unattended on a daily schedule via systemd.
 
-## Install
+## Build
 
 ```sh
-# Build and install to /usr/local/bin
-make build && sudo make install
-
-# Or install the latest release directly with Go
-go install github.com/gritive/krss@latest
+make build          # -> bin/krss (host platform)
+make build-linux    # -> bin/krss-linux-amd64 (override DEPLOY_GOARCH=arm64 for ARM)
+make test           # go test ./...
 ```
 
-`make install` places three files in `$(PREFIX)/bin` (default `/usr/local/bin`):
-- `krss` — the main binary
-- `krss-publish` — POSIX-sh wrapper around `wrangler r2 object put`
-- `krss-run` — ties `krss run` and `krss-publish` together
+`make install` (optional) places `krss`, `krss-publish` (= `scripts/publish.sh`), and
+`krss-run` (= `scripts/run.sh`) in `$(PREFIX)/bin` (default `/usr/local/bin`). For the
+ansible-based deploy below you don't need `make install`.
 
 ## Configuration
 
@@ -123,10 +120,35 @@ krss version
 
 The global `--config` flag defaults to `config.yaml` in the current directory.
 
-## Deploying with systemd
+## Deploying
 
-See [`systemd/`](systemd/) for a `.service` + `.timer` pair and step-by-step
-install instructions. The timer runs `krss-run` daily at 07:00 local time.
+### With ansible (recommended)
+
+`make deploy` cross-compiles for Linux and runs [`deploy/playbook.yml`](deploy/),
+which copies the binary, `run.sh`/`publish.sh`, and your `config.yaml` into
+`$KRSS_DEPLOY_PATH` on the host and installs a systemd timer (templated from
+[`deploy/templates/`](deploy/templates/)) that runs `run.sh` daily.
+
+```sh
+export KRSS_DEPLOY_HOST=server.example.com
+export KRSS_DEPLOY_USER=deploy
+export KRSS_DEPLOY_PATH=/srv/krss
+export KRSS_BUCKET=my-r2-bucket
+export CLOUDFLARE_API_TOKEN=...      # optional; else rely on `wrangler login` on the host
+make deploy
+```
+
+The deployed service uses `$KRSS_DEPLOY_PATH/config.yaml` as its config and
+writes feeds/state under the paths set in that file. `config.yaml` is
+git-ignored — keep your live config local; start from `config.example.yaml`.
+The systemd-install step needs root on the target (`become`); pass
+`ARGS=--ask-become-pass` if needed, or `ARGS=-e krss_install_systemd=false` to
+skip it and wire the schedule yourself. See [`deploy/README.md`](deploy/README.md).
+
+### Manual (make install + systemd)
+
+Alternatively: `sudo make install`, copy a config to `/etc/krss/config.yaml`,
+and use the static units in [`systemd/`](systemd/). See [`systemd/README.md`](systemd/README.md).
 
 ## Architecture
 
@@ -140,9 +162,10 @@ internal/
   feed/           RSS XML generation (gorilla/feeds)
   store/          per-source JSON state (first-seen GUID→timestamp map)
 scripts/
-  publish.sh      wrangler r2 object put loop
-  run.sh          krss run + publish, always publishes, propagates exit code
-systemd/          service + timer units
+  publish.sh      wrangler r2 object put loop  (installed as krss-publish)
+  run.sh          krss run + publish, always publishes, propagates exit code  (krss-run)
+systemd/          static service + timer units (for the `make install` path)
+deploy/           ansible playbook + templated units (for `make deploy`)
 ```
 
 ## Known Limitations

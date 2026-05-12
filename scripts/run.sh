@@ -8,15 +8,17 @@
 # caller (and systemd) sees the failure.
 #
 # Configuration:
-#   KRSS_CONFIG      path to config file        (default: /etc/krss/config.yaml)
+#   KRSS_CONFIG      path to config file        (default: ./config.yaml, relative to CWD)
 #   KRSS_OUTPUT_DIR  feed output directory       (default: read `output_dir:` from KRSS_CONFIG)
 #   KRSS_BUCKET      R2 bucket name              (required — not stored in config)
 #
 # Requires `krss` and `wrangler` in PATH. wrangler auth: `wrangler login` or
-# the CLOUDFLARE_API_TOKEN env var.
+# the CLOUDFLARE_API_TOKEN env var. When run from systemd, set WorkingDirectory=
+# to the deploy directory (so ./config.yaml and ./krss resolve), or pass
+# absolute paths via KRSS_CONFIG / PATH.
 set -u
 
-KRSS_CONFIG="${KRSS_CONFIG:-/etc/krss/config.yaml}"
+KRSS_CONFIG="${KRSS_CONFIG:-config.yaml}"
 KRSS_BUCKET="${KRSS_BUCKET:?KRSS_BUCKET is required (the R2 bucket name)}"
 
 # If KRSS_OUTPUT_DIR isn't set, pull `output_dir:` out of the config file.
