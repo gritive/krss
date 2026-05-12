@@ -1,7 +1,11 @@
 # krss example configuration
-# Copy this file to config.yaml and adjust selectors / paths for your environment.
-# Run `krss validate --config config.yaml` to check the parsed config.
-# Run `krss validate --live --config config.yaml` to also fetch each source.
+# Copy this file to config.yaml and adjust paths for your environment.
+#   krss validate --config config.yaml          # check the parsed config
+#   krss validate --live   --config config.yaml # also fetch each source and report item counts
+#
+# The selectors below were verified against the live pages on 2026-05-12.
+# Sites change their markup; if `krss validate --live` reports 0 items for a
+# source, re-inspect that page and update its row/title/date/link selectors.
 
 # Directory where krss writes one <name>.xml RSS file per source.
 output_dir: /var/lib/krss/feeds
@@ -11,89 +15,89 @@ state_dir: /var/lib/krss/state
 
 sources:
   # -----------------------------------------------------------------------
-  # kstartup — K-Startup 사업공고 (composite: two category pages merged)
+  # kstartup — K-Startup 사업공고 (composite: two category listings merged)
   # -----------------------------------------------------------------------
-  # composite merges items from all members into one feed, deduplicating
-  # by GUID. Use it when a site splits announcements across several URLs
-  # that should appear in a single RSS feed.
-  # verify these selectors against the live page (krss validate --live)
+  # `composite` merges items from all members into one feed, deduplicating by
+  # GUID. Use it when a site splits announcements across several URLs that you
+  # want in a single RSS feed. Each member supplies its own url:; everything
+  # else comes from member_defaults.
   - name: kstartup
     type: composite
     feed:
       title: "K-Startup 사업공고"
       link: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do"
-      description: "K-Startup 진행 중 사업공고"
+      description: "K-Startup 진행 중 사업공고 (창업사업화 / 시설·공간·보육 등)"
 
-    # member_defaults holds the fetch spec shared by every member.
-    # Each member only needs to supply its own url:; all other fields
-    # default to whatever is set here.
     member_defaults:
-      # row: CSS selector that matches one table/list row per announcement.
-      row: ".list-item"
+      # Each announcement is an <li> inside <div id="bizPbancList"><ul>…
+      row: "#bizPbancList > ul > li"
 
-      # title: selector for the announcement title within each row.
-      title: "h3"
+      # Title text: <p class="tit"> inside the row.
+      title: ".tit"
 
-      # date: selector for the date text. Omit if the page has no date column.
-      date: "p:nth-of-type(1)"
-
-      # date_format: Go time layout string. Required whenever date: is set.
-      # Common layouts: "2006.01.02"  "2006-01-02"  "2006/01/02"
-      # (Go's reference time is Mon Jan 2 15:04:05 MST 2006.)
-      date_format: "2006.01.02"
-
-      # link: how to derive the item URL. Two forms:
-      #   bare string  → treated as {selector: "<string>", attr: href}
-      #   mapping      → full control: selector + optional extract/template
-      #
-      # extract: Go regexp (RE2) applied to the selected attribute value.
-      # template: URL template; {1} is replaced by the first capture group.
-      # extract and template must both be set or both absent.
+      # Link: the row's <a href="javascript:go_view(NNNNN);"> — extract the id
+      # and build the detail-page URL. (`go_view` navigates to ?schM=view&pbancSn=N.)
+      # In YAML single quotes, backslashes are literal, so this is the Go regexp
+      # go_view\((\d+)\).
       link:
-        selector: "a"
-        extract: "go_view\\((\\d+)\\)"
-        template: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?pbancSn={1}"
+        selector: ".middle a"
+        extract: 'go_view\((\d+)\)'
+        template: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?schM=view&pbancSn={1}"
 
-      # max_pages: how many paginated pages to scrape per run (default 1).
-      # Page-1-only is the safe default: a day rarely produces more than one
-      # page of new items. Bump only if a site posts >1 page/day.
-      max_pages: 1
+      # No `date:` here on purpose. K-Startup renders the registration date as
+      # "등록일자 2026-05-12" inside a <span>, and krss parses the whole element
+      # text with date_format — it can't strip the "등록일자 " prefix yet. So we
+      # omit date and let krss use the first-seen timestamp as <pubDate>
+      # (the first run stamps everything "now"; later runs stamp only new items).
+      # (Adding a `date_extract` regexp option to pull the date substring is a
+      # planned follow-up; once it exists, set date + date_extract here.)
 
-      # min_items: minimum rows required before the result is accepted.
-      # 0 rows scraped is treated as a breakage (selector drift, site down)
-      # and causes an error rather than writing an empty feed.
-      min_items: 1
+      max_pages: 1   # default. K-Startup rarely adds >1 page of new items per day.
+      min_items: 1   # default. 0 rows scraped => treated as breakage, errors out.
 
     members:
-      # PBC010 = 창업지원, PBC020 = 투자지원 (two category codes)
+      # PBC010 / PBC020 are the two "진행 중 사업공고" category codes.
       - url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC010"
       - url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC020"
 
   # -----------------------------------------------------------------------
-  # tips — TIPS 운영사·프로그램 공고 (html_list: single listing page)
+  # tips — TIPS 뉴스/공고 (html_list: a single listing page)
   # -----------------------------------------------------------------------
-  # html_list scrapes a single paginated listing.
-  # verify these selectors against the live page (krss validate --live)
   - name: tips
     type: html_list
     feed:
       title: "TIPS 공고"
       link: "https://www.jointips.or.kr/bbs/board.php?bo_table=contents"
-      description: "TIPS 운영사·프로그램 공고"
+      description: "TIPS(민간투자주도형 기술창업지원) 뉴스·공고"
 
     url: "https://www.jointips.or.kr/bbs/board.php?bo_table=contents"
 
-    # GNUBoard-style table: each <tr> in the body is one announcement row.
-    row: "tbody > tr"
+    # Each post is an <li class="media"> inside <ul id="ulList" class="post-list …">.
+    row: "#ulList > li.media"
 
-    title: "td.title a"
-    date: "td.date"
-    date_format: "2006-01-02"
+    # Title: <h3 class="media-heading"> inside the row.
+    title: ".media-heading"
 
-    # bare-string link selector: krss reads the href attribute of the
-    # matched element. GNUBoard produces relative URLs (/bbs/board.php?...);
-    # krss resolves them against the page's base URL automatically.
-    link: "td.title a"
+    # Date: the last <span> in <div class="info">…</div> holds e.g. "2026.05.04".
+    date: ".info > span:last-child"
+    date_format: "2006.01.02"
+
+    # bare-string link selector == {selector: "a", attr: href}. The row's first
+    # <a> is the thumbnail link and carries the same ?bo_table=contents&wr_id=NNN
+    # href as the title link. These hrefs are absolute, so no rewriting is needed;
+    # krss would resolve relative ones against the page URL automatically.
+    link: "a"
 
     max_pages: 1
     min_items: 1
+
+  # -----------------------------------------------------------------------
+  # Adding more sources: copy a block above, give it a unique `name`, set
+  # `feed:` (title/link/description), pick `type: html_list` (single listing)
+  # or `type: composite` (several URLs → one feed), then fill in row/title/
+  # link (and date/date_format if the page shows a parseable date). Verify
+  # with `krss validate --live`. Candidate sites: 기업마당(bizinfo.go.kr — has
+  # its own RSS), 중소벤처24(smes.go.kr), TIPA(tipa.or.kr), NIPA(nipa.kr),
+  # 중진공(kosmes.or.kr), 창조경제혁신센터(ccei.creativekorea.or.kr), 중소벤처기업부
+  # 사업공고(mss.go.kr/site/smba/ex/bbs/List.do?cbIdx=310).
+  # -----------------------------------------------------------------------
