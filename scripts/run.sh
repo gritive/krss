@@ -1,30 +1,41 @@
 #!/bin/sh
-# Run krss then upload all generated feeds to R2, regardless of whether
-# scraping fully succeeded.
+# Run krss, then upload all generated feeds to a Cloudflare R2 bucket.
 #
-# Rationale: krss exits non-zero when *any* source fails, but it still
-# writes the XML files for the sources that *did* succeed. Blocking the
-# publish step on a partial failure would leave stale feeds in R2 for
-# the working sources. Instead we always publish (publish.sh exits
-# non-zero if there are no .xml files), then propagate the worst exit
-# code so the caller / systemd sees the failure.
+# Rationale: `krss run` exits non-zero when *any* source fails, but it still
+# writes the .xml files for the sources that *did* succeed. Blocking the
+# upload on a partial failure would leave stale feeds in R2 for the working
+# sources. So we always publish, then propagate the worst exit code so the
+# caller (and systemd) sees the failure.
 #
-# Environment variables:
-#   KRSS_CONFIG      path to config file (default: /etc/krss/config.yaml)
-#   KRSS_OUTPUT_DIR  directory where feed .xml files are written (required)
-#   KRSS_BUCKET      R2 bucket name (required)
+# Configuration:
+#   KRSS_CONFIG      path to config file        (default: /etc/krss/config.yaml)
+#   KRSS_OUTPUT_DIR  feed output directory       (default: read `output_dir:` from KRSS_CONFIG)
+#   KRSS_BUCKET      R2 bucket name              (required — not stored in config)
+#
+# Requires `krss` and `wrangler` in PATH. wrangler auth: `wrangler login` or
+# the CLOUDFLARE_API_TOKEN env var.
 set -u
 
 KRSS_CONFIG="${KRSS_CONFIG:-/etc/krss/config.yaml}"
-KRSS_OUTPUT_DIR="${KRSS_OUTPUT_DIR:?KRSS_OUTPUT_DIR is required}"
-KRSS_BUCKET="${KRSS_BUCKET:?KRSS_BUCKET is required}"
+KRSS_BUCKET="${KRSS_BUCKET:?KRSS_BUCKET is required (the R2 bucket name)}"
 
-# Run the scraper; capture exit code without set -e.
+# If KRSS_OUTPUT_DIR isn't set, pull `output_dir:` out of the config file.
+# (Simple line match — fine for the flat top-level key krss uses.)
+if [ -z "${KRSS_OUTPUT_DIR:-}" ]; then
+    KRSS_OUTPUT_DIR=$(sed -n 's/^output_dir:[[:space:]]*//p' "$KRSS_CONFIG" \
+        | head -n1 | sed 's/[[:space:]]*#.*$//' | sed 's/^["'\'']//; s/["'\'']$//')
+fi
+if [ -z "${KRSS_OUTPUT_DIR:-}" ]; then
+    echo "error: KRSS_OUTPUT_DIR not set and no 'output_dir:' found in $KRSS_CONFIG" >&2
+    exit 2
+fi
+
+# Run the scraper; capture its exit code (no `set -e`, so we can keep going).
 krss run --config "$KRSS_CONFIG"
 krss_rc=$?
 
-# Locate the publish helper: prefer a sibling script (dev), fall back to
-# the installed name (post make install: krss-publish in the same bin dir).
+# Locate the publish helper: a sibling script in dev, or `krss-publish` in the
+# same bin dir after `make install`.
 _dir="$(dirname "$0")"
 if [ -x "$_dir/publish.sh" ]; then
     publish_cmd="$_dir/publish.sh"
