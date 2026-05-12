@@ -1,15 +1,22 @@
 # systemd deployment
 
+`krss.service` is a `oneshot` unit whose `ExecStart` runs the **`krss-run`**
+wrapper (= `scripts/run.sh`), which does `krss run` and then uploads the
+generated feeds to R2 with `wrangler` (= `scripts/publish.sh`). `krss.timer`
+fires it daily. So systemd never calls the `krss` binary directly — it runs
+the script.
+
 ## Prerequisites
 
 - `krss`, `krss-run`, and `krss-publish` installed in `/usr/local/bin`  
   (run `make build && sudo make install` from the repo root, or copy the
-  binaries and scripts manually)
+  binary and scripts manually)
 - `wrangler` installed and reachable on `PATH` (default: `/usr/local/bin`);
-  authenticated via `wrangler login` or `CLOUDFLARE_API_TOKEN` in an
-  `EnvironmentFile=`
-- Config file at `/etc/krss/config.yaml`
-  (copy and edit `config.example.yaml` from the repo)
+  authenticated via `wrangler login` or `CLOUDFLARE_API_TOKEN` (use an
+  `EnvironmentFile=` for the token — see the commented line in `krss.service`)
+- Config file at `/etc/krss/config.yaml` (copy and edit `config.example.yaml`).
+  The feed output directory is taken from `output_dir:` in that file; you only
+  need to set `KRSS_BUCKET` (the R2 bucket name) in the service env.
 
 ## Install
 
