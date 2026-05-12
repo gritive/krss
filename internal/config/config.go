@@ -6,9 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
+
+// templatePlaceholderRe matches {N} template placeholders (N a non-negative integer).
+var templatePlaceholderRe = regexp.MustCompile(`\{(\d+)\}`)
 
 // Publish holds the optional R2 upload configuration.
 // Credentials are NOT stored here — they come from the R2_ACCESS_KEY_ID and
@@ -344,5 +349,30 @@ func validateLinkSpec(srcName, prefix string, link *LinkSpec) []error {
 			errs = append(errs, fmt.Errorf("source %q: %slink \"template\" is set but \"extract\" is missing", srcName, fieldPrefix))
 		}
 	}
+
+	// Fix #4: validate that the extract regexp compiles and that {N} placeholders
+	// in the template are within the capture-group range.
+	if link.Extract != "" {
+		re, err := regexp.Compile(link.Extract)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("source %q: %slink \"extract\" regexp %q does not compile: %w", srcName, fieldPrefix, link.Extract, err))
+			// Can't check placeholder bounds without a compiled regexp.
+			return errs
+		}
+
+		if link.Template != "" {
+			numGroups := re.NumSubexp()
+			for _, m := range templatePlaceholderRe.FindAllStringSubmatch(link.Template, -1) {
+				n, _ := strconv.Atoi(m[1])
+				if n < 1 || n > numGroups {
+					errs = append(errs, fmt.Errorf(
+						"source %q: %slink template references {%d} but the extract pattern has only %d capture group(s)",
+						srcName, fieldPrefix, n, numGroups,
+					))
+				}
+			}
+		}
+	}
+
 	return errs
 }

@@ -19,6 +19,11 @@ EnvironmentFile=-{{ krss_deploy_path }}/r2.env
 # {{ krss_deploy_path }}가 PATH에 있어서 krss 바이너리가 해석됩니다.
 Environment=PATH={{ krss_deploy_path }}{{ (':' + krss_extra_path) if krss_extra_path else '' }}:/usr/local/bin:/usr/bin:/bin
 # 실패 시 알림: OnFailure=status-email-user@%n.service (또는 웹훅 유닛)
+# 샌드박싱 — 프로세스 권한 제한
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

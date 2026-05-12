@@ -16,8 +16,10 @@ repo 루트에서 `make deploy`: `bin/krss-linux-amd64`를 크로스 컴파일�
 배포된 systemd 서비스는 `User=$KRSS_DEPLOY_USER`, `WorkingDirectory=$KRSS_DEPLOY_PATH`,
 `ExecStart=$KRSS_DEPLOY_PATH/krss run --publish --config $KRSS_DEPLOY_PATH/config.yaml`으로 동작합니다.
 R2 account_id와 bucket은 `config.yaml`의 `publish:` 블록에서 읽고, 자격증명은 `r2.env`에서 읽습니다.
-피드/상태 위치는 `config.yaml`의 `output_dir:`/`state_dir:`에서 옵니다 —
-`$KRSS_DEPLOY_PATH` 아래(예: `$KRSS_DEPLOY_PATH/feeds`, `$KRSS_DEPLOY_PATH/state`)로 지정하세요.
+피드/상태 위치는 `config.yaml`의 `output_dir:`/`state_dir:`에서 옵니다 — 플레이북이 복사 직후
+`output_dir: $KRSS_DEPLOY_PATH/feeds`, `state_dir: $KRSS_DEPLOY_PATH/state`로 자동 재작성하므로
+이 두 경로는 미리 편집하지 않아도 됩니다. 단, `publish:` 블록의 `account_id`/`bucket` 및 소스
+셀렉터는 사전에 설정해 두어야 합니다.
 
 ## 필요한 환경변수 (ansible을 돌리는 쪽)
 

@@ -571,3 +571,76 @@ func TestLinkSpec_BareString(t *testing.T) {
 	assert.Equal(t, "td.title a", w.Link.Selector)
 	assert.Equal(t, "", w.Link.Attr) // attr default not applied here — no config.Load call
 }
+
+// TestValidate_Link_PlaceholderOutOfRange checks that {N} referencing a group beyond
+// the extract pattern's capture count is an error (fix #4).
+func TestValidate_Link_PlaceholderOutOfRange(t *testing.T) {
+	// extract has 1 capture group; template references {2} — should fail.
+	const src = `
+output_dir: /out
+state_dir: /state
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+    link:
+      selector: "a"
+      extract: 'go_view\((\d+)\)'
+      template: "https://x/v?id={2}"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "s"`)
+	assert.ErrorContains(t, err, "{2}")
+	assert.ErrorContains(t, err, "capture group")
+}
+
+// TestValidate_Link_PlaceholderValid checks that {1} with a 1-group extract is valid (fix #4).
+func TestValidate_Link_PlaceholderValid(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+    link:
+      selector: "a"
+      extract: 'go_view\((\d+)\)'
+      template: "https://x/v?id={1}"
+`
+	_, err := loadFromString(t, src)
+	require.NoError(t, err, "valid {1} with 1-group extract should pass")
+}
+
+// TestValidate_Link_ExtractBadRegexp checks that an invalid regexp in extract is an error (fix #4).
+func TestValidate_Link_ExtractBadRegexp(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+    link:
+      selector: "a"
+      extract: '(\d+[invalid'
+      template: "https://x/v?id={1}"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, `source "s"`)
+	assert.ErrorContains(t, err, "compile")
+}

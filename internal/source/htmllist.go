@@ -16,6 +16,7 @@ import (
 	"github.com/PuerkitoBio/goquery"
 	"github.com/gritive/krss/internal/config"
 	"github.com/gritive/krss/internal/model"
+	"golang.org/x/net/html/charset"
 )
 
 // kst is the Korea Standard Time zone (UTC+9).
@@ -92,13 +93,28 @@ func (s *HTMLListSource) Fetch(ctx context.Context) ([]model.Item, error) {
 			return nil, fmt.Errorf("source %q: build page URL for page %d: %w", s.name, p, err)
 		}
 
-		body, err := s.fetchPage(ctx, pageURL)
+		resp, err := s.fetchPage(ctx, pageURL)
 		if err != nil {
 			return nil, err
 		}
 
-		items, err := s.parseItems(body, pageURL, extractRe)
-		body.Close()
+		// Fix #5: limit body size to 20 MB to guard against gzip-bombs / hostile pages.
+		limited := io.LimitReader(resp.Body, 20<<20)
+
+		// Fix #1: decode charset-encoded bodies (e.g. EUC-KR) before parsing.
+		// Falls back to the original reader on error rather than failing the fetch.
+		contentType := resp.Header.Get("Content-Type")
+		bodyReader, charsetErr := charset.NewReader(limited, contentType)
+		if charsetErr != nil {
+			s.logger().Warn("charset detection failed, using raw reader", "source", s.name, "err", charsetErr)
+			bodyReader = limited
+		}
+
+		// Fix #2: use the post-redirect URL as base for relative-link resolution.
+		finalURLStr := resp.Request.URL.String()
+
+		items, err := s.parseItems(bodyReader, finalURLStr, extractRe)
+		resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("source %q: parse page %d: %w", s.name, p, err)
 		}
@@ -138,9 +154,11 @@ func buildPageURL(rawURL string, p int) (string, error) {
 	return u.String(), nil
 }
 
-// fetchPage performs an HTTP GET with retry and returns the response body.
-// The caller is responsible for closing the returned ReadCloser.
-func (s *HTMLListSource) fetchPage(ctx context.Context, pageURL string) (io.ReadCloser, error) {
+// fetchPage performs an HTTP GET with retry and returns the full response.
+// The caller is responsible for closing resp.Body.
+// resp.Request.URL is the post-redirect URL, suitable as a base for resolving
+// relative links (fix #2).
+func (s *HTMLListSource) fetchPage(ctx context.Context, pageURL string) (*http.Response, error) {
 	const maxAttempts = 3
 	base := s.retryBase()
 
@@ -183,7 +201,7 @@ func (s *HTMLListSource) fetchPage(ctx context.Context, pageURL string) (io.Read
 			return nil, fmt.Errorf("source %q: HTTP %d from %s", s.name, resp.StatusCode, pageURL)
 		}
 
-		return resp.Body, nil
+		return resp, nil
 	}
 
 	return nil, fmt.Errorf("source %q: all %d attempts failed for %s: %w", s.name, maxAttempts, pageURL, lastErr)
@@ -251,6 +269,15 @@ func (s *HTMLListSource) parseItems(body io.Reader, pageURLStr string, extractRe
 				return
 			}
 			detailURL = resolved.String()
+		}
+
+		// Fix #3: reject non-http(s) schemes (javascript:, data:, mailto:, etc.).
+		if parsedLink, err := url.Parse(detailURL); err == nil {
+			scheme := strings.ToLower(parsedLink.Scheme)
+			if scheme != "http" && scheme != "https" {
+				log.Warn("link has unsupported scheme", "source", s.name, "scheme", scheme, "url", detailURL)
+				return
+			}
 		}
 
 		// --- PubDate ---

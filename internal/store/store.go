@@ -125,6 +125,14 @@ func (s *Store) Save(sourceName string, seen map[string]time.Time) error {
 		return fmt.Errorf("store: save %q: write temp: %w", sourceName, err)
 	}
 
+	// Fix #7: fsync before close to ensure durability across a crash.
+	// Without this, the OS may not flush the data to disk before the rename,
+	// leaving a zero-length state file after a power failure.
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("store: save %q: sync temp: %w", sourceName, err)
+	}
+
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("store: save %q: close temp: %w", sourceName, err)
 	}

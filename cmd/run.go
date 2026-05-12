@@ -274,9 +274,13 @@ func runOneSource(
 	// the local file and state are already persisted, so the next run will
 	// re-upload without re-fetching (intentional: upload failure marks source
 	// FAILED for the exit code but does not undo local work).
+	// Fix #6: bound the upload with a 60 s timeout so a hung R2 connection
+	// doesn't stall the whole run indefinitely.
 	if pub != nil {
 		key := name + ".xml"
-		if err := pub.Upload(ctx, key, outPath); err != nil {
+		uctx, ucancel := context.WithTimeout(ctx, 60*time.Second)
+		defer ucancel()
+		if err := pub.Upload(uctx, key, outPath); err != nil {
 			result.Err = fmt.Errorf("upload: %w", err)
 			logger.Error("upload failed", "source", name, "err", err)
 			return

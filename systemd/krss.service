@@ -20,6 +20,13 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin
 StateDirectory=krss
 WorkingDirectory=/etc/krss
 # 실패 시 알림: OnFailure=status-email-user@%n.service (또는 웹훅 유닛)
+# 샌드박싱 — 프로세스 권한 제한
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+# 권한을 낮추려면: 시스템 유저 생성(useradd -r krss) 후 User=krss / Group=krss 추가.
+# 그 경우 /etc/krss/r2.env 를 그 유저가 읽을 수 있게 chmod 0640 + chown root:krss.
 
 [Install]
 WantedBy=multi-user.target

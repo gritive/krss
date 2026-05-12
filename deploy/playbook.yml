@@ -60,6 +60,18 @@
         dest: "{{ krss_deploy_path }}/config.yaml"
         mode: "0644"
 
+    - name: config.yaml의 output_dir 경로 재작성
+      ansible.builtin.replace:
+        path: "{{ krss_deploy_path }}/config.yaml"
+        regexp: '^output_dir:.*$'
+        replace: 'output_dir: {{ krss_deploy_path }}/feeds'
+
+    - name: config.yaml의 state_dir 경로 재작성
+      ansible.builtin.replace:
+        path: "{{ krss_deploy_path }}/config.yaml"
+        regexp: '^state_dir:.*$'
+        replace: 'state_dir: {{ krss_deploy_path }}/state'
+
     - name: r2.env 작성 (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY가 모두 설정된 경우에만)
       ansible.builtin.copy:
         content: |

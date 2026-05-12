@@ -17,6 +17,8 @@ import (
 	"github.com/gritive/krss/internal/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/text/encoding/korean"
+	"golang.org/x/text/transform"
 )
 
 // serveFile returns an httptest.Server that always responds with the named
@@ -527,4 +529,179 @@ func TestHTMLListSource_MultiPage(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, count, "shared row should be deduped across pages")
+}
+
+// Test 13 (fix #1): EUC-KR encoded pages are decoded correctly.
+// Serves a fixture with Content-Type: text/html; charset=euc-kr whose body is
+// EUC-KR-encoded HTML. Asserts that the parsed title is the original Korean string.
+func TestHTMLListSource_EUCKRCharset(t *testing.T) {
+	const koreanTitle = "한글 제목 테스트"
+	const itemLink = "/view?id=42"
+
+	// Build the HTML template in UTF-8, then encode to EUC-KR.
+	utf8HTML := fmt.Sprintf(`<!DOCTYPE html><html><head><meta charset="euc-kr"></head><body>
+<div class="row">
+  <a href="%s"><h3>%s</h3></a>
+</div>
+</body></html>`, itemLink, koreanTitle)
+
+	enc := korean.EUCKR.NewEncoder()
+	eucBytes, _, err := transform.Bytes(enc, []byte(utf8HTML))
+	require.NoError(t, err, "encode to EUC-KR")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=euc-kr")
+		w.WriteHeader(http.StatusOK)
+		w.Write(eucBytes)
+	}))
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:   srv.URL,
+		Row:   ".row",
+		Title: "h3",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("euckr-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, koreanTitle, items[0].Title, "EUC-KR title should be correctly decoded")
+}
+
+// Test 14 (fix #1, UTF-8 still works): a UTF-8 page with explicit charset header
+// continues to parse correctly.
+func TestHTMLListSource_UTF8CharsetStillWorks(t *testing.T) {
+	const title = "UTF-8 제목"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!DOCTYPE html><html><body>
+<div class="row"><a href="/view?id=1"><h3>%s</h3></a></div>
+</body></html>`, title)
+	}))
+	defer srv.Close()
+
+	spec := config.HTMLListSpec{
+		URL:   srv.URL,
+		Row:   ".row",
+		Title: "h3",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("utf8-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, title, items[0].Title)
+}
+
+// Test 15 (fix #2): relative links are resolved against the post-redirect URL.
+// GET /a → 302 to /b/list; fixture at /b/list has a relative link "item.php?id=7".
+// The resolved link should be <server>/b/item.php?id=7, not <server>/item.php?id=7.
+func TestHTMLListSource_RedirectBaseURL(t *testing.T) {
+	var serverURL string // filled in after srv creation
+
+	listHTML := `<!DOCTYPE html><html><body>
+<div class="row"><a href="item.php?id=7"><h3>리다이렉트 테스트</h3></a></div>
+</body></html>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/a":
+			http.Redirect(w, r, serverURL+"/b/list", http.StatusFound)
+		case "/b/list":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, listHTML)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	serverURL = srv.URL
+
+	spec := config.HTMLListSpec{
+		URL:   srv.URL + "/a",
+		Row:   ".row",
+		Title: "h3",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("redirect-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+
+	// Link must be resolved against /b/list, not /a.
+	wantLink := srv.URL + "/b/item.php?id=7"
+	assert.Equal(t, wantLink, items[0].Link,
+		"relative link should be resolved against post-redirect URL /b/list")
+}
+
+// Test 16 (fix #3): rows with javascript: links are skipped and a WARN is logged.
+func TestHTMLListSource_JavascriptLinkSkipped(t *testing.T) {
+	fixtureHTML := `<!DOCTYPE html><html><body>
+<div class="row"><a href="javascript:go_view(1);"><h3>자바스크립트 링크</h3></a></div>
+<div class="row"><a href="/view?id=2"><h3>정상 링크</h3></a></div>
+</body></html>`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, fixtureHTML)
+	}))
+	defer srv.Close()
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	spec := config.HTMLListSpec{
+		URL:   srv.URL,
+		Row:   ".row",
+		Title: "h3",
+		Link: &config.LinkSpec{
+			Selector: "a",
+			Attr:     "href",
+		},
+		MaxPages: 1,
+		MinItems: 1,
+	}
+
+	src := NewHTMLListSource("scheme-test", spec)
+	src.Client = srv.Client()
+	src.RetryBase = time.Millisecond
+	src.Logger = logger
+
+	items, err := src.Fetch(context.Background())
+	require.NoError(t, err, "Fetch should not error — valid row still returned")
+	require.Len(t, items, 1, "only the valid row should be returned")
+	assert.Equal(t, "정상 링크", items[0].Title)
+
+	logOutput := buf.String()
+	assert.Contains(t, logOutput, "WARN")
+	assert.Contains(t, strings.ToLower(logOutput), "scheme")
 }
