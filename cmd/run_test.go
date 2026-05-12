@@ -3,18 +3,22 @@ package cmd
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gritive/krss/internal/config"
 	"github.com/gritive/krss/internal/model"
+	"github.com/gritive/krss/internal/publish"
 	"github.com/gritive/krss/internal/source"
 	"github.com/gritive/krss/internal/store"
+	"github.com/minio/minio-go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -124,7 +128,7 @@ func TestRunSources_HappyPath(t *testing.T) {
 	st := store.New(stateDir)
 	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
 
-	results := runSources(context.Background(), srcs, st, outputDir, now, nil)
+	results := runSources(context.Background(), srcs, st, outputDir, now, nil, nil)
 
 	require.Len(t, results, 2)
 
@@ -186,7 +190,7 @@ func TestRunSources_Isolation(t *testing.T) {
 	st := store.New(stateDir)
 	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
 
-	results := runSources(context.Background(), srcs, st, outputDir, now, nil)
+	results := runSources(context.Background(), srcs, st, outputDir, now, nil, nil)
 
 	require.Len(t, results, 2)
 
@@ -247,7 +251,7 @@ func TestRunSources_PubDateFallback(t *testing.T) {
 
 	// First run with now=T1.
 	srcs1 := []sourceWithFeed{{Source: mkSrc("nodate"), Meta: meta}}
-	results1 := runSources(context.Background(), srcs1, st, outputDir, T1, nil)
+	results1 := runSources(context.Background(), srcs1, st, outputDir, T1, nil, nil)
 	require.Len(t, results1, 1)
 	require.NoError(t, results1[0].Err)
 
@@ -267,7 +271,7 @@ func TestRunSources_PubDateFallback(t *testing.T) {
 
 	// Second run with now=T2 (state file now has the GUID).
 	srcs2 := []sourceWithFeed{{Source: mkSrc("nodate"), Meta: meta}}
-	results2 := runSources(context.Background(), srcs2, st, outputDir, T2, nil)
+	results2 := runSources(context.Background(), srcs2, st, outputDir, T2, nil, nil)
 	require.Len(t, results2, 1)
 	require.NoError(t, results2[0].Err)
 
@@ -353,7 +357,7 @@ sources:
 	// Run only source-a; source-b's output must NOT exist.
 	st := store.New(stateDir)
 	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
-	results := runSources(context.Background(), filtered, st, outputDir, now, nil)
+	results := runSources(context.Background(), filtered, st, outputDir, now, nil, nil)
 	require.Len(t, results, 1)
 	assert.NoError(t, results[0].Err)
 
@@ -388,7 +392,7 @@ func TestRunSources_CompositeDedup(t *testing.T) {
 	st := store.New(stateDir)
 	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
 
-	results := runSources(context.Background(), srcs, st, outputDir, now, nil)
+	results := runSources(context.Background(), srcs, st, outputDir, now, nil, nil)
 	require.Len(t, results, 1)
 	assert.NoError(t, results[0].Err)
 
@@ -422,7 +426,7 @@ func TestRunSources_ExitCode(t *testing.T) {
 
 	st := store.New(filepath.Join(tmpDir, "state"))
 	now := time.Now()
-	results := runSources(context.Background(), srcs, st, filepath.Join(tmpDir, "output"), now, nil)
+	results := runSources(context.Background(), srcs, st, filepath.Join(tmpDir, "output"), now, nil, nil)
 
 	require.Len(t, results, 1)
 	assert.Error(t, results[0].Err, "failed source should have non-nil Err")
@@ -469,7 +473,7 @@ func TestRunSources_PanicIsolation(t *testing.T) {
 
 	// Must not panic — defer/recover in runOneSource should catch it.
 	require.NotPanics(t, func() {
-		results := runSources(context.Background(), srcs, st, outputDir, now, nil)
+		results := runSources(context.Background(), srcs, st, outputDir, now, nil, nil)
 		require.Len(t, results, 2)
 
 		// panicker is FAILED.
@@ -488,4 +492,146 @@ func TestRunSources_PanicIsolation(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "panicker.xml should not exist")
 	_, err = os.Stat(filepath.Join(stateDir, "panicker.json"))
 	assert.True(t, os.IsNotExist(err), "panicker.json should not exist")
+}
+
+// ---- Test 8: --publish happy path ----
+
+// fakeObjectPutter records all FPutObject calls for assertions.
+type fakeObjectPutter struct {
+	mu        sync.Mutex
+	calls     []fakeCall
+	returnErr error
+}
+
+type fakeCall struct {
+	Bucket   string
+	Object   string
+	FilePath string
+	Opts     minio.PutObjectOptions
+}
+
+func (f *fakeObjectPutter) FPutObject(
+	ctx context.Context,
+	bucket, object, filePath string,
+	opts minio.PutObjectOptions,
+) (minio.UploadInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fakeCall{
+		Bucket:   bucket,
+		Object:   object,
+		FilePath: filePath,
+		Opts:     opts,
+	})
+	return minio.UploadInfo{}, f.returnErr
+}
+
+func TestRunSources_Publish_HappyPath(t *testing.T) {
+	srv := serveFile(t, "simple.html")
+	defer srv.Close()
+
+	tmpDir := t.TempDir()
+	outputDir := filepath.Join(tmpDir, "output")
+	stateDir := filepath.Join(tmpDir, "state")
+
+	spec := simpleSpec(srv.URL)
+	s1 := newFastSource("source-a", spec, srv)
+	s2 := newFastSource("source-b", spec, srv)
+
+	srcs := []sourceWithFeed{
+		{Source: s1, Meta: model.FeedMeta{Title: "Source A", Link: srv.URL, Description: "A"}},
+		{Source: s2, Meta: model.FeedMeta{Title: "Source B", Link: srv.URL, Description: "B"}},
+	}
+
+	fake := &fakeObjectPutter{}
+	pub := &publish.Publisher{
+		Bucket:      "krss",
+		ContentType: "application/rss+xml",
+		Client:      fake,
+	}
+
+	st := store.New(stateDir)
+	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
+
+	results := runSources(context.Background(), srcs, st, outputDir, now, nil, pub)
+
+	require.Len(t, results, 2)
+	for _, r := range results {
+		assert.NoError(t, r.Err, "source %q should succeed", r.Name)
+		assert.Equal(t, 3, r.Items)
+	}
+
+	// Feed files must exist on disk.
+	for _, name := range []string{"source-a", "source-b"} {
+		_, err := os.Stat(filepath.Join(outputDir, name+".xml"))
+		assert.NoError(t, err, "%s.xml should exist", name)
+	}
+
+	// State files must exist on disk.
+	for _, name := range []string{"source-a", "source-b"} {
+		_, err := os.Stat(filepath.Join(stateDir, name+".json"))
+		assert.NoError(t, err, "%s.json should exist", name)
+	}
+
+	// The fake uploader was called once per source.
+	require.Len(t, fake.calls, 2, "FPutObject should be called once per source")
+
+	// Build a map for order-independent assertion.
+	byObj := make(map[string]fakeCall, 2)
+	for _, c := range fake.calls {
+		byObj[c.Object] = c
+	}
+
+	for _, name := range []string{"source-a", "source-b"} {
+		key := name + ".xml"
+		c, ok := byObj[key]
+		require.True(t, ok, "upload call for %s should exist", key)
+		assert.Equal(t, "krss", c.Bucket)
+		assert.Equal(t, filepath.Join(outputDir, key), c.FilePath)
+		assert.Equal(t, "application/rss+xml", c.Opts.ContentType)
+	}
+}
+
+// ---- Test 9: upload failure marks source FAILED but leaves local files intact ----
+
+func TestRunSources_Publish_UploadFailure(t *testing.T) {
+	srv := serveFile(t, "simple.html")
+	defer srv.Close()
+
+	tmpDir := t.TempDir()
+	outputDir := filepath.Join(tmpDir, "output")
+	stateDir := filepath.Join(tmpDir, "state")
+
+	spec := simpleSpec(srv.URL)
+	s1 := newFastSource("source-a", spec, srv)
+
+	srcs := []sourceWithFeed{
+		{Source: s1, Meta: model.FeedMeta{Title: "Source A", Link: srv.URL, Description: "A"}},
+	}
+
+	uploadErr := errors.New("network error")
+	fake := &fakeObjectPutter{returnErr: uploadErr}
+	pub := &publish.Publisher{
+		Bucket:      "krss",
+		ContentType: "application/rss+xml",
+		Client:      fake,
+	}
+
+	st := store.New(stateDir)
+	now := time.Date(2026, 5, 12, 0, 0, 0, 0, time.UTC)
+
+	results := runSources(context.Background(), srcs, st, outputDir, now, nil, pub)
+
+	require.Len(t, results, 1)
+	// Source is FAILED due to upload error.
+	assert.Error(t, results[0].Err, "source should fail on upload error")
+	assert.Contains(t, results[0].Err.Error(), "upload")
+
+	// But the local feed file was written before the upload attempt.
+	_, err := os.Stat(filepath.Join(outputDir, "source-a.xml"))
+	assert.NoError(t, err, "source-a.xml should exist even after upload failure")
+
+	// And state was saved before the upload attempt.
+	_, err = os.Stat(filepath.Join(stateDir, "source-a.json"))
+	assert.NoError(t, err, "source-a.json should exist even after upload failure")
 }

@@ -1,19 +1,24 @@
 # systemd 배포 (수동)
 
-`krss.service`는 `Type=oneshot` 유닛이며 `ExecStart`가 **`krss-run`** 래퍼(= `scripts/run.sh`)를 실행합니다.
-이 래퍼가 `krss run`을 돌리고 생성된 피드를 `wrangler`(= `scripts/publish.sh`)로 R2에 업로드합니다.
-`krss.timer`가 이를 매일 발화시킵니다. 즉 systemd는 `krss` 바이너리를 직접 부르지 않고 스크립트를 실행합니다.
+`krss.service`는 `Type=oneshot` 유닛이며 `ExecStart`가 `krss run --publish`를 직접 실행합니다.
+minio-go S3 클라이언트로 Cloudflare R2에 직접 업로드하므로 wrangler나 외부 스크립트가 필요 없습니다.
+`krss.timer`가 이를 매일 발화시킵니다.
 
 > ansible 기반 배포는 [`../deploy/`](../deploy/)를 보세요. 아래는 `make install`을 쓰는 수동 경로입니다.
 
 ## 전제조건
 
-- `krss`, `krss-run`, `krss-publish`가 `/usr/local/bin`에 설치됨
-  (repo 루트에서 `make build && sudo make install`, 또는 바이너리/스크립트를 직접 복사)
-- `wrangler`가 설치되어 `PATH`에서 찾을 수 있음(기본 `/usr/local/bin`); `wrangler login` 또는
-  `CLOUDFLARE_API_TOKEN`으로 인증(토큰은 `krss.service`의 주석 처리된 `EnvironmentFile=` 라인 참고)
-- 설정 파일이 `/etc/krss/config.yaml`에 있음(`config.example.yaml`을 복사·수정). 피드 출력 디렉토리는
-  그 파일의 `output_dir:`에서 옵니다. 서비스 env에는 `KRSS_BUCKET`(R2 버킷 이름)만 설정하면 됩니다.
+- `krss`가 `/usr/local/bin`에 설치됨
+  (repo 루트에서 `make build && sudo make install`, 또는 바이너리를 직접 복사)
+- 설정 파일이 `/etc/krss/config.yaml`에 있음(`config.example.yaml`을 복사·수정).
+  `publish:` 블록에 `account_id`와 `bucket`을 설정하세요.
+  피드 출력 디렉토리는 그 파일의 `output_dir:`에서 옵니다.
+- R2 자격증명 파일 `/etc/krss/r2.env`(0600)에 아래 두 줄:
+  ```
+  R2_ACCESS_KEY_ID=...
+  R2_SECRET_ACCESS_KEY=...
+  ```
+  R2 대시보드 → 관리 API 토큰 → S3 호환 자격증명에서 발급합니다.
 
 ## 설치
 
@@ -24,13 +29,20 @@ make build && sudo make install
 # 2. 설정 배치
 sudo mkdir -p /etc/krss
 sudo cp config.example.yaml /etc/krss/config.yaml
-sudo $EDITOR /etc/krss/config.yaml   # 셀렉터, 버킷 이름 등 조정
+sudo $EDITOR /etc/krss/config.yaml   # publish.account_id, publish.bucket, 셀렉터 등 조정
 
-# 3. 유닛 설치
+# 3. R2 자격증명 파일 작성
+sudo sh -c 'cat > /etc/krss/r2.env << EOF
+R2_ACCESS_KEY_ID=여기에-access-key-id
+R2_SECRET_ACCESS_KEY=여기에-secret-access-key
+EOF'
+sudo chmod 0600 /etc/krss/r2.env
+
+# 4. 유닛 설치
 sudo cp systemd/krss.service systemd/krss.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 
-# 4. 타이머 enable + start
+# 5. 타이머 enable + start
 sudo systemctl enable --now krss.timer
 ```
 

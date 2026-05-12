@@ -11,6 +11,7 @@ import (
 	"github.com/gritive/krss/internal/config"
 	"github.com/gritive/krss/internal/feed"
 	"github.com/gritive/krss/internal/model"
+	"github.com/gritive/krss/internal/publish"
 	"github.com/gritive/krss/internal/source"
 	"github.com/gritive/krss/internal/store"
 	"github.com/spf13/cobra"
@@ -38,17 +39,36 @@ var runCmd = &cobra.Command{
 
 func init() {
 	runCmd.Flags().StringSlice("source", nil, "only run the named source(s) (may be repeated)")
+	runCmd.Flags().Bool("publish", false, "upload feed files to Cloudflare R2 after writing (requires publish: block in config and R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY env vars)")
 }
 
 func runRunE(cmd *cobra.Command, args []string) error {
 	cfgPath, _ := cmd.Root().PersistentFlags().GetString("config")
 	sourceNames, _ := cmd.Flags().GetStringSlice("source")
+	doPublish, _ := cmd.Flags().GetBool("publish")
 	errOut := cmd.ErrOrStderr()
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return err
+	}
+
+	// Build the publisher up front so we fail fast before doing any work.
+	var pub *publish.Publisher
+	if doPublish {
+		p, err := publish.New(
+			cfg.Publish.AccountID,
+			cfg.Publish.Bucket,
+			os.Getenv("R2_ACCESS_KEY_ID"),
+			os.Getenv("R2_SECRET_ACCESS_KEY"),
+		)
+		if err != nil {
+			msg := fmt.Errorf("--publish needs a publish: block (account_id, bucket) in the config and R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY in the environment: %w", err)
+			fmt.Fprintln(errOut, msg)
+			return msg
+		}
+		pub = p
 	}
 
 	srcs, err := buildSources(cfg)
@@ -68,7 +88,7 @@ func runRunE(cmd *cobra.Command, args []string) error {
 	now := time.Now()
 	st := store.New(cfg.StateDir)
 
-	results := runSources(cmd.Context(), srcs, st, cfg.OutputDir, now, slog.Default())
+	results := runSources(cmd.Context(), srcs, st, cfg.OutputDir, now, slog.Default(), pub)
 
 	// Print per-source summary to stderr.
 	nFailed := 0
@@ -141,9 +161,9 @@ func filterSources(srcs []sourceWithFeed, names []string) ([]sourceWithFeed, err
 	return result, nil
 }
 
-// runSources fetches each source, writes its feed, and updates state.
-// One source's failure does not stop the others.
-// logger == nil falls back to slog.Default().
+// runSources fetches each source, writes its feed, updates state, and optionally
+// uploads to R2. One source's failure does not stop the others.
+// pub == nil means no upload. logger == nil falls back to slog.Default().
 func runSources(
 	ctx context.Context,
 	srcs []sourceWithFeed,
@@ -151,6 +171,7 @@ func runSources(
 	outputDir string,
 	now time.Time,
 	logger *slog.Logger,
+	pub *publish.Publisher,
 ) []SourceResult {
 	if logger == nil {
 		logger = slog.Default()
@@ -164,16 +185,16 @@ func runSources(
 	results := make([]SourceResult, 0, len(srcs))
 
 	for _, sf := range srcs {
-		r := runOneSource(ctx, sf, st, outputDir, now, logger)
+		r := runOneSource(ctx, sf, st, outputDir, now, logger, pub)
 		results = append(results, r)
 	}
 	return results
 }
 
 // runOneSource handles a single source's full pipeline step: fetch → merge →
-// patch pubDates → generate feed → write file → save state. Any error results
-// in a SourceResult with a non-nil Err; a panic is also recovered and recorded
-// as a failure so one broken source cannot kill the loop.
+// patch pubDates → generate feed → write file → save state → upload (if pub != nil).
+// Any error results in a SourceResult with a non-nil Err; a panic is also recovered
+// and recorded as a failure so one broken source cannot kill the loop.
 func runOneSource(
 	ctx context.Context,
 	sf sourceWithFeed,
@@ -181,6 +202,7 @@ func runOneSource(
 	outputDir string,
 	now time.Time,
 	logger *slog.Logger,
+	pub *publish.Publisher,
 ) (result SourceResult) {
 	if logger == nil {
 		logger = slog.Default()
@@ -246,6 +268,19 @@ func runOneSource(
 		result.Err = fmt.Errorf("save state: %w", err)
 		logger.Error("save state failed", "source", name, "err", err)
 		return
+	}
+
+	// 8. Upload to R2 — after both file write and state save. If upload fails,
+	// the local file and state are already persisted, so the next run will
+	// re-upload without re-fetching (intentional: upload failure marks source
+	// FAILED for the exit code but does not undo local work).
+	if pub != nil {
+		key := name + ".xml"
+		if err := pub.Upload(ctx, key, outPath); err != nil {
+			result.Err = fmt.Errorf("upload: %w", err)
+			logger.Error("upload failed", "source", name, "err", err)
+			return
+		}
 	}
 
 	// Success.

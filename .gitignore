@@ -1,3 +1,6 @@
 CONTEXT.md
 docs/adr
 /bin/
+.wrangler/
+.env
+.envrc

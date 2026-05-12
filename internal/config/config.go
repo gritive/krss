@@ -10,10 +10,19 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Publish holds the optional R2 upload configuration.
+// Credentials are NOT stored here — they come from the R2_ACCESS_KEY_ID and
+// R2_SECRET_ACCESS_KEY environment variables.
+type Publish struct {
+	AccountID string `yaml:"account_id"`
+	Bucket    string `yaml:"bucket"`
+}
+
 // Config is the top-level configuration structure.
 type Config struct {
 	OutputDir string   `yaml:"output_dir"`
 	StateDir  string   `yaml:"state_dir"`
+	Publish   Publish  `yaml:"publish"`
 	Sources   []Source `yaml:"sources"`
 }
 
@@ -212,6 +221,15 @@ func (cfg *Config) Validate() error {
 	}
 	if len(cfg.Sources) == 0 {
 		errs = append(errs, errors.New(`"sources" must not be empty`))
+	}
+
+	// publish: block is optional — but if either field is set, both must be set.
+	if cfg.Publish.AccountID != "" || cfg.Publish.Bucket != "" {
+		if cfg.Publish.AccountID == "" {
+			errs = append(errs, errors.New("publish: account_id and bucket must both be set (account_id is missing)"))
+		} else if cfg.Publish.Bucket == "" {
+			errs = append(errs, errors.New("publish: account_id and bucket must both be set (bucket is missing)"))
+		}
 	}
 
 	// Per-source validation.

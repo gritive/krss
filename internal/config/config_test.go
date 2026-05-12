@@ -471,6 +471,93 @@ sources:
 	assert.ErrorContains(t, err, "composite type does not use")
 }
 
+// TestPublish_ParsesCorrectly checks that a publish: block parses into cfg.Publish.
+func TestPublish_ParsesCorrectly(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  account_id: "abc123"
+  bucket: my-bucket
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	cfg, err := loadFromString(t, src)
+	require.NoError(t, err)
+	assert.Equal(t, "abc123", cfg.Publish.AccountID)
+	assert.Equal(t, "my-bucket", cfg.Publish.Bucket)
+}
+
+// TestPublish_MissingAccountID checks that a publish: block with only bucket errors.
+func TestPublish_MissingAccountID(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  bucket: my-bucket
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "publish:")
+	assert.ErrorContains(t, err, "account_id")
+}
+
+// TestPublish_MissingBucket checks that a publish: block with only account_id errors.
+func TestPublish_MissingBucket(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  account_id: "abc123"
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "publish:")
+	assert.ErrorContains(t, err, "bucket")
+}
+
+// TestPublish_Absent checks that omitting the publish: block entirely is valid.
+func TestPublish_Absent(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	cfg, err := loadFromString(t, src)
+	require.NoError(t, err)
+	assert.Equal(t, "", cfg.Publish.AccountID)
+	assert.Equal(t, "", cfg.Publish.Bucket)
+}
+
 // TestLinkSpec_BareString verifies that a bare string link parses to {Selector: ...}.
 func TestLinkSpec_BareString(t *testing.T) {
 	input := `link: "td.title a"`

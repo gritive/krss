@@ -40,16 +40,14 @@ run: bin/$(BINARY)
 install: bin/$(BINARY)
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 0755 bin/$(BINARY) $(DESTDIR)$(PREFIX)/bin/$(BINARY)
-	install -m 0755 scripts/publish.sh $(DESTDIR)$(PREFIX)/bin/krss-publish
-	install -m 0755 scripts/run.sh $(DESTDIR)$(PREFIX)/bin/krss-run
 
 # deploy: cross-compile, then run the ansible playbook against the deploy host.
-# Requires the env vars KRSS_DEPLOY_HOST / KRSS_DEPLOY_USER / KRSS_DEPLOY_PATH
-# (and KRSS_BUCKET, used to template the systemd unit). The playbook copies the
-# Linux binary, scripts, and ./config.yaml into $KRSS_DEPLOY_PATH on the host
-# and installs the systemd timer. Extra ansible-playbook args: ARGS="...".
+# Requires the env vars KRSS_DEPLOY_HOST / KRSS_DEPLOY_USER / KRSS_DEPLOY_PATH.
+# Optional: R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY (written to <path>/r2.env on host).
+# The playbook copies the Linux binary and ./config.yaml into $KRSS_DEPLOY_PATH on the
+# host and installs the systemd timer running `krss run --publish`. Extra args: ARGS="...".
 deploy: build-linux
-	@for v in KRSS_DEPLOY_HOST KRSS_DEPLOY_USER KRSS_DEPLOY_PATH KRSS_BUCKET; do \
+	@for v in KRSS_DEPLOY_HOST KRSS_DEPLOY_USER KRSS_DEPLOY_PATH; do \
 		eval "val=\$$$$v"; [ -n "$$val" ] || { echo "ERROR: $$v is not set" >&2; exit 1; }; \
 	done
 	ansible-playbook -i "$$KRSS_DEPLOY_HOST," -u "$$KRSS_DEPLOY_USER" \

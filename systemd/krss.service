@@ -5,19 +5,20 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# ExecStart는 `krss-run` 래퍼 스크립트(= scripts/run.sh)를 실행합니다. 이 스크립트가
-# `krss run --config $KRSS_CONFIG`을 돌린 뒤 생성된 피드를 wrangler(scripts/publish.sh)로
-# $KRSS_BUCKET R2 버킷에 업로드합니다. 피드 출력 디렉토리는 설정 파일의 `output_dir:`에서
-# 읽으므로 여기서 다시 적을 필요는 없습니다.
-ExecStart=/usr/local/bin/krss-run
-Environment=KRSS_CONFIG=/etc/krss/config.yaml
-Environment=KRSS_BUCKET=krss
-# wrangler(Node)가 PATH에 있어야 합니다; 설치 위치에 맞게 조정하세요(예: node bin 디렉토리 추가).
+# krss 바이너리를 직접 실행합니다. --publish 플래그가 minio-go S3 클라이언트로
+# R2에 직접 업로드합니다 (wrangler / 외부 스크립트 불필요).
+# config.yaml의 publish.account_id / publish.bucket 으로 R2 엔드포인트를 결정하고,
+# 아래 EnvironmentFile의 자격증명으로 인증합니다.
+ExecStart=/usr/local/bin/krss run --publish --config /etc/krss/config.yaml
+# R2 자격증명: /etc/krss/r2.env (0600)에 아래 두 줄을 넣으세요.
+#   R2_ACCESS_KEY_ID=...
+#   R2_SECRET_ACCESS_KEY=...
+# R2 대시보드 → 관리 API 토큰 → S3 호환 자격증명에서 발급합니다.
+# 이 파일이 없으면 krss --publish 가 자격증명 없음 오류로 즉시 종료됩니다.
+EnvironmentFile=-/etc/krss/r2.env
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-# wrangler 인증을 `wrangler login` 대신 API 토큰으로 한다면, 유닛 파일에 인라인으로 넣지 말고
-# 0600 권한의 EnvironmentFile을 쓰세요:
-# EnvironmentFile=/etc/krss/wrangler.env   # 내용: CLOUDFLARE_API_TOKEN=...
 StateDirectory=krss
+WorkingDirectory=/etc/krss
 # 실패 시 알림: OnFailure=status-email-user@%n.service (또는 웹훅 유닛)
 
 [Install]

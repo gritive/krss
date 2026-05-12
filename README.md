@@ -12,9 +12,8 @@ make build-linux    # -> bin/krss-linux-amd64 (ARM이면 DEPLOY_GOARCH=arm64)
 make test           # go test ./...
 ```
 
-`make install`(선택)은 `krss`, `krss-publish`(= `scripts/publish.sh`), `krss-run`(= `scripts/run.sh`)을
-`$(PREFIX)/bin`(기본값 `/usr/local/bin`)에 설치합니다. 아래의 ansible 배포를 쓴다면 `make install`은
-필요 없습니다.
+`make install`(선택)은 `krss`를 `$(PREFIX)/bin`(기본값 `/usr/local/bin`)에 설치합니다.
+아래의 ansible 배포를 쓴다면 `make install`은 필요 없습니다.
 
 ## 설정
 
@@ -35,6 +34,11 @@ krss validate --live --config config.yaml   # 각 소스를 실제로 fetch해�
 ```yaml
 output_dir: /var/lib/krss/feeds   # .xml 피드 파일을 쓰는 디렉토리
 state_dir:  /var/lib/krss/state   # 소스별 first-seen JSON 상태 디렉토리
+
+# R2 업로드 설정 (krss run --publish 일 때만 사용; 생략하면 로컬 파일만 씀)
+publish:
+  account_id: "your-cloudflare-account-id"  # 비밀 아님; R2 대시보드에서 확인
+  bucket: my-r2-bucket
 
 sources:
   - name: my-source   # output_dir/<name>.xml 로 출력됨
@@ -81,20 +85,32 @@ URL이 JavaScript 호출이나 다른 속성에 박혀 있으면 `extract:`/`tem
 
 ## R2에 피드 업로드
 
-`krss run`은 로컬에 .xml 파일만 씁니다. `krss-publish`(`wrangler`를 얇게 감싼 스크립트)가 업로드합니다:
+`krss run --publish`는 피드 파일 생성 후 minio-go S3 클라이언트로 Cloudflare R2에 직접 업로드합니다
+(wrangler 불필요). `--publish` 없이 실행하면 로컬에 `.xml` 파일만 씁니다.
 
-```sh
-# 수동 업로드
-krss-publish /var/lib/krss/feeds my-r2-bucket
+**설정 방법:**
 
-# 또는 둘 다 하는 krss-run
-KRSS_OUTPUT_DIR=/var/lib/krss/feeds KRSS_BUCKET=my-r2-bucket krss-run
-```
+1. `config.yaml`에 `publish:` 블록 추가 (`account_id`, `bucket`):
+   ```yaml
+   publish:
+     account_id: "your-cloudflare-account-id"   # R2 대시보드에서 확인 (비밀 아님)
+     bucket: my-r2-bucket
+   ```
+
+2. R2 자격증명을 환경변수로 설정:
+   ```sh
+   export R2_ACCESS_KEY_ID=...
+   export R2_SECRET_ACCESS_KEY=...
+   ```
+   R2 대시보드 → 관리 API 토큰 → S3 호환 자격증명에서 발급합니다.
+
+3. 실행:
+   ```sh
+   krss run --publish --config config.yaml
+   ```
 
 **전제조건:**
 
-- `wrangler` 설치 (`npm install -g wrangler` 또는 패키지 매니저)
-- `wrangler login` 또는 `CLOUDFLARE_API_TOKEN` 환경변수로 인증
 - Cloudflare 계정에 R2 버킷 생성
 - 피드를 공개하려면 Cloudflare 대시보드에서 public bucket URL 또는 커스텀 도메인을 설정
 
@@ -103,8 +119,9 @@ RSS 리더에서 `https://<your-r2-domain>/<source-name>.xml`을 구독하세요
 ## 명령어
 
 ```
-krss run [--source NAME...] [--config PATH]
+krss run [--publish] [--source NAME...] [--config PATH]
     모든(또는 지정한) 소스를 스크래핑하고 .xml 피드를 쓰고 상태를 갱신.
+    --publish 시 피드 파일을 R2에도 업로드 (config의 publish: 블록 + R2_* 환경변수 필요).
     소스 중 하나라도 실패하면 종료 코드 ≠ 0; 성공한 소스의 피드 파일은 그대로 쓰임.
 
 krss list [--config PATH]
@@ -124,23 +141,24 @@ krss version
 ### ansible (권장)
 
 `make deploy`는 리눅스용 크로스 컴파일을 한 뒤 [`deploy/playbook.yml`](deploy/)을 실행합니다. 이 플레이북은
-바이너리, `run.sh`/`publish.sh`, `config.yaml`을 호스트의 `$KRSS_DEPLOY_PATH`에 복사하고,
-[`deploy/templates/`](deploy/templates/)에서 렌더링한 systemd 타이머를 설치해서 `run.sh`를 매일 돌립니다.
+바이너리와 `config.yaml`을 호스트의 `$KRSS_DEPLOY_PATH`에 복사하고,
+[`deploy/templates/`](deploy/templates/)에서 렌더링한 systemd 타이머를 설치해서
+`krss run --publish`를 매일 돌립니다.
 
 ```sh
 export KRSS_DEPLOY_HOST=server.example.com
 export KRSS_DEPLOY_USER=deploy
 export KRSS_DEPLOY_PATH=/srv/krss
-export KRSS_BUCKET=my-r2-bucket
-export CLOUDFLARE_API_TOKEN=...      # 선택; 없으면 호스트에서 `wrangler login` 사용
+export R2_ACCESS_KEY_ID=...         # 선택; 설정 시 <path>/r2.env (0600)에 자동 기록
+export R2_SECRET_ACCESS_KEY=...     # 선택; 위와 동일
 make deploy
 ```
 
 배포된 서비스는 `$KRSS_DEPLOY_PATH/config.yaml`을 설정으로 쓰고 그 파일에 적힌 경로에 피드/상태를
-씁니다(repo의 `config.yaml`이 호스트로 복사됨 — `output_dir:`/`state_dir:`을 배포 경로에 맞게 조정).
-systemd 설치 단계는 타깃에서 root 권한이 필요합니다(`become`); 필요하면 `ARGS=--ask-become-pass`,
-또는 systemd 설치를 건너뛰고 스케줄을 직접 잡으려면 `ARGS=-e krss_install_systemd=false`.
-자세한 건 [`deploy/README.md`](deploy/README.md) 참고.
+씁니다(repo의 `config.yaml`이 호스트로 복사됨 — `output_dir:`/`state_dir:`을 배포 경로에 맞게 조정,
+`publish:` 블록에 `account_id`/`bucket` 설정). systemd 설치 단계는 타깃에서 root 권한이 필요합니다
+(`become`); 필요하면 `ARGS=--ask-become-pass`, 또는 systemd 설치를 건너뛰고 스케줄을 직접 잡으려면
+`ARGS=-e krss_install_systemd=false`. 자세한 건 [`deploy/README.md`](deploy/README.md) 참고.
 
 ### 수동 (make install + systemd)
 
@@ -153,14 +171,12 @@ systemd 설치 단계는 타깃에서 root 권한이 필요합니다(`become`); 
 main.go           진입점; SetVersion으로 버전 주입
 cmd/              cobra 서브커맨드: run, list, validate, version
 internal/
-  config/         YAML 파싱, 검증, 기본값
+  config/         YAML 파싱, 검증, 기본값 (publish: 블록 포함)
   model/          Item, FeedMeta 타입
   source/         HTMLListSource(스크래핑), CompositeSource(머지+dedup)
   feed/           RSS XML 생성 (gorilla/feeds)
   store/          소스별 JSON 상태 (first-seen GUID→타임스탬프 맵)
-scripts/
-  publish.sh      wrangler r2 object put 루프  (krss-publish로 설치됨)
-  run.sh          krss run + publish, 항상 publish, 종료 코드 전파  (krss-run)
+  publish/        minio-go S3 클라이언트로 R2에 직접 업로드 (krss run --publish)
 systemd/          정적 service + timer 유닛 (`make install` 경로용)
 deploy/           ansible 플레이북 + 템플릿 유닛 (`make deploy`용)
 ```

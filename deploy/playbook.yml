@@ -7,14 +7,18 @@
 #   ansible-playbook -i "$KRSS_DEPLOY_HOST," -u "$KRSS_DEPLOY_USER" \
 #       -e krss_linux_binary=bin/krss-linux-amd64 deploy/playbook.yml
 #
-# ansible을 돌리는 머신에 필요한 환경변수:
+# ansible을 돌리는 머신에 필요한 환경변수 (필수):
 #   KRSS_DEPLOY_HOST   타깃 호스트 (-i 인벤토리)
 #   KRSS_DEPLOY_USER   타깃의 ssh 유저 (-u 유저); 서비스도 이 유저로 실행됨
-#   KRSS_DEPLOY_PATH   타깃에서 배포할 디렉토리 (바이너리, 스크립트, 설정, state, feeds)
-#   KRSS_BUCKET        Cloudflare R2 버킷 이름 (systemd 유닛에 템플릿됨)
-# 선택:
-#   CLOUDFLARE_API_TOKEN  설정돼 있으면 <path>/wrangler.env (0600)에 쓰고 유닛의 EnvironmentFile이
-#                         참조함 (없으면 호스트의 `wrangler login`에 의존)
+#   KRSS_DEPLOY_PATH   타깃에서 배포할 디렉토리 (바이너리, 설정, state, feeds)
+#
+# 선택 (R2 업로드용):
+#   R2_ACCESS_KEY_ID      설정돼 있으면 R2_SECRET_ACCESS_KEY와 함께 <path>/r2.env (0600)에 씁니다.
+#   R2_SECRET_ACCESS_KEY  R2 대시보드 → 관리 API 토큰 → S3 호환 자격증명에서 발급.
+#
+# 배포된 서비스는 `krss run --publish --config <path>/config.yaml`을 실행합니다.
+# R2 account_id / bucket은 config.yaml의 publish: 블록에서 읽고,
+# 자격증명은 r2.env에서 읽습니다.
 #
 # 오버라이드 가능한 변수(-e 또는 환경변수): krss_install_systemd(기본 true),
 # krss_oncalendar(기본 "*-*-* 07:00:00"), krss_extra_path.
@@ -24,11 +28,11 @@
   vars:
     krss_deploy_path: "{{ lookup('env', 'KRSS_DEPLOY_PATH') | mandatory }}"
     krss_deploy_user: "{{ ansible_user | default(lookup('env', 'KRSS_DEPLOY_USER')) }}"
-    krss_bucket: "{{ lookup('env', 'KRSS_BUCKET') | mandatory }}"
-    krss_cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') | default('', true) }}"
+    r2_access_key_id: "{{ lookup('env', 'R2_ACCESS_KEY_ID') | default('', true) }}"
+    r2_secret_access_key: "{{ lookup('env', 'R2_SECRET_ACCESS_KEY') | default('', true) }}"
     krss_install_systemd: true
     krss_oncalendar: "*-*-* 07:00:00"
-    # systemd 유닛의 PATH 앞에 추가할 디렉토리 (예: wrangler용 node bin 디렉토리).
+    # systemd 유닛의 PATH 앞에 추가할 디렉토리.
     krss_extra_path: ""
     # 컨트롤 머신에서 크로스 컴파일된 바이너리 경로. `make deploy`가 설정함.
     krss_linux_binary: "bin/krss-linux-amd64"
@@ -50,27 +54,20 @@
         dest: "{{ krss_deploy_path }}/krss"
         mode: "0755"
 
-    - name: run.sh / publish.sh 복사
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../scripts/{{ item }}"
-        dest: "{{ krss_deploy_path }}/{{ item }}"
-        mode: "0755"
-      loop:
-        - run.sh
-        - publish.sh
-
     - name: config.yaml 복사
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../config.yaml"
         dest: "{{ krss_deploy_path }}/config.yaml"
         mode: "0644"
 
-    - name: wrangler.env 작성 (CLOUDFLARE_API_TOKEN이 설정된 경우에만)
+    - name: r2.env 작성 (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY가 모두 설정된 경우에만)
       ansible.builtin.copy:
-        content: "CLOUDFLARE_API_TOKEN={{ krss_cloudflare_api_token }}\n"
-        dest: "{{ krss_deploy_path }}/wrangler.env"
+        content: |
+          R2_ACCESS_KEY_ID={{ r2_access_key_id }}
+          R2_SECRET_ACCESS_KEY={{ r2_secret_access_key }}
+        dest: "{{ krss_deploy_path }}/r2.env"
         mode: "0600"
-      when: krss_cloudflare_api_token | length > 0
+      when: r2_access_key_id | length > 0 and r2_secret_access_key | length > 0
 
     # --- systemd 타이머 (선택; 타깃에서 root 필요) ---------------------------
     - name: systemd 유닛 파일 설치
