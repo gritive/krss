@@ -39,7 +39,7 @@ var runCmd = &cobra.Command{
 
 func init() {
 	runCmd.Flags().StringSlice("source", nil, "only run the named source(s) (may be repeated)")
-	runCmd.Flags().Bool("publish", false, "upload feed files to Cloudflare R2 after writing (requires publish: block in config and R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY env vars)")
+	runCmd.Flags().Bool("publish", false, "upload feed files to Cloudflare R2 after writing (requires publish: {bucket: ...} in config and R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY env vars)")
 }
 
 func runRunE(cmd *cobra.Command, args []string) error {
@@ -58,13 +58,13 @@ func runRunE(cmd *cobra.Command, args []string) error {
 	var pub *publish.Publisher
 	if doPublish {
 		p, err := publish.New(
-			cfg.Publish.AccountID,
+			os.Getenv("R2_ACCOUNT_ID"),
 			cfg.Publish.Bucket,
 			os.Getenv("R2_ACCESS_KEY_ID"),
 			os.Getenv("R2_SECRET_ACCESS_KEY"),
 		)
 		if err != nil {
-			msg := fmt.Errorf("--publish needs a publish: block (account_id, bucket) in the config and R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY in the environment: %w", err)
+			msg := fmt.Errorf("--publish needs a publish: {bucket: ...} in the config and R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY in the environment: %w", err)
 			fmt.Fprintln(errOut, msg)
 			return msg
 		}

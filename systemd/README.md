@@ -11,10 +11,11 @@ minio-go S3 클라이언트로 Cloudflare R2에 직접 업로드하므로 wrangl
 - `krss`가 `/usr/local/bin`에 설치됨
   (repo 루트에서 `make build && sudo make install`, 또는 바이너리를 직접 복사)
 - 설정 파일이 `/etc/krss/config.yaml`에 있음(`config.example.yaml`을 복사·수정).
-  `publish:` 블록에 `account_id`와 `bucket`을 설정하세요.
+  `publish:` 블록에 `bucket`을 설정하세요.
   피드 출력 디렉토리는 그 파일의 `output_dir:`에서 옵니다.
-- R2 자격증명 파일 `/etc/krss/r2.env`(0600)에 아래 두 줄:
+- R2 자격증명 파일 `/etc/krss/r2.env`(0600)에 아래 세 줄:
   ```
+  R2_ACCOUNT_ID=...
   R2_ACCESS_KEY_ID=...
   R2_SECRET_ACCESS_KEY=...
   ```
@@ -29,10 +30,11 @@ make build && sudo make install
 # 2. 설정 배치
 sudo mkdir -p /etc/krss
 sudo cp config.example.yaml /etc/krss/config.yaml
-sudo $EDITOR /etc/krss/config.yaml   # publish.account_id, publish.bucket, 셀렉터 등 조정
+sudo $EDITOR /etc/krss/config.yaml   # publish.bucket, 셀렉터 등 조정
 
 # 3. R2 자격증명 파일 작성
 sudo sh -c 'cat > /etc/krss/r2.env << EOF
+R2_ACCOUNT_ID=여기에-account-id
 R2_ACCESS_KEY_ID=여기에-access-key-id
 R2_SECRET_ACCESS_KEY=여기에-secret-access-key
 EOF'

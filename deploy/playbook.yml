@@ -13,12 +13,13 @@
 #   KRSS_DEPLOY_PATH   타깃에서 배포할 디렉토리 (바이너리, 설정, state, feeds)
 #
 # 선택 (R2 업로드용):
-#   R2_ACCESS_KEY_ID      설정돼 있으면 R2_SECRET_ACCESS_KEY와 함께 <path>/r2.env (0600)에 씁니다.
-#   R2_SECRET_ACCESS_KEY  R2 대시보드 → 관리 API 토큰 → S3 호환 자격증명에서 발급.
+#   R2_ACCOUNT_ID         설정돼 있으면 R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY와 함께 <path>/r2.env (0600)에 씁니다.
+#   R2_ACCESS_KEY_ID      R2 대시보드 → 관리 API 토큰 → S3 호환 자격증명에서 발급.
+#   R2_SECRET_ACCESS_KEY  위와 동일.
 #
 # 배포된 서비스는 `krss run --publish --config <path>/config.yaml`을 실행합니다.
-# R2 account_id / bucket은 config.yaml의 publish: 블록에서 읽고,
-# 자격증명은 r2.env에서 읽습니다.
+# bucket은 config.yaml의 publish: 블록에서 읽고,
+# R2_ACCOUNT_ID / 자격증명은 r2.env에서 읽습니다.
 #
 # 오버라이드 가능한 변수(-e 또는 환경변수): krss_install_systemd(기본 true),
 # krss_oncalendar(기본 "*-*-* 07:00:00"), krss_extra_path.
@@ -28,6 +29,7 @@
   vars:
     krss_deploy_path: "{{ lookup('env', 'KRSS_DEPLOY_PATH') | mandatory }}"
     krss_deploy_user: "{{ ansible_user | default(lookup('env', 'KRSS_DEPLOY_USER')) }}"
+    r2_account_id: "{{ lookup('env', 'R2_ACCOUNT_ID') | default('', true) }}"
     r2_access_key_id: "{{ lookup('env', 'R2_ACCESS_KEY_ID') | default('', true) }}"
     r2_secret_access_key: "{{ lookup('env', 'R2_SECRET_ACCESS_KEY') | default('', true) }}"
     krss_install_systemd: true
@@ -72,14 +74,15 @@
         regexp: '^state_dir:.*$'
         replace: 'state_dir: {{ krss_deploy_path }}/state'
 
-    - name: r2.env 작성 (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY가 모두 설정된 경우에만)
+    - name: r2.env 작성 (R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY가 모두 설정된 경우에만)
       ansible.builtin.copy:
         content: |
+          R2_ACCOUNT_ID={{ r2_account_id }}
           R2_ACCESS_KEY_ID={{ r2_access_key_id }}
           R2_SECRET_ACCESS_KEY={{ r2_secret_access_key }}
         dest: "{{ krss_deploy_path }}/r2.env"
         mode: "0600"
-      when: r2_access_key_id | length > 0 and r2_secret_access_key | length > 0
+      when: r2_account_id | length > 0 and r2_access_key_id | length > 0 and r2_secret_access_key | length > 0
 
     # --- systemd 타이머 (선택; 타깃에서 root 필요) ---------------------------
     - name: systemd 유닛 파일 설치

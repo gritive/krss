@@ -16,11 +16,10 @@ import (
 var templatePlaceholderRe = regexp.MustCompile(`\{(\d+)\}`)
 
 // Publish holds the optional R2 upload configuration.
-// Credentials are NOT stored here — they come from the R2_ACCESS_KEY_ID and
-// R2_SECRET_ACCESS_KEY environment variables.
+// Credentials and account ID are NOT stored here — they come from the
+// R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY environment variables.
 type Publish struct {
-	AccountID string `yaml:"account_id"`
-	Bucket    string `yaml:"bucket"`
+	Bucket string `yaml:"bucket"`
 }
 
 // Config is the top-level configuration structure.
@@ -226,15 +225,6 @@ func (cfg *Config) Validate() error {
 	}
 	if len(cfg.Sources) == 0 {
 		errs = append(errs, errors.New(`"sources" must not be empty`))
-	}
-
-	// publish: block is optional — but if either field is set, both must be set.
-	if cfg.Publish.AccountID != "" || cfg.Publish.Bucket != "" {
-		if cfg.Publish.AccountID == "" {
-			errs = append(errs, errors.New("publish: account_id and bucket must both be set (account_id is missing)"))
-		} else if cfg.Publish.Bucket == "" {
-			errs = append(errs, errors.New("publish: account_id and bucket must both be set (bucket is missing)"))
-		}
 	}
 
 	// Per-source validation.

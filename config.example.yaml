@@ -13,11 +13,10 @@ output_dir: /var/lib/krss/feeds
 # krss가 소스별 JSON 상태(first-seen 타임스탬프)를 두는 디렉토리.
 state_dir: /var/lib/krss/state
 
-# R2 업로드 대상 (krss run --publish 일 때만 사용). 자격증명은 여기 두지 말고
-# 환경변수로 — R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY (R2 대시보드에서 발급).
-# 이 블록을 생략하면 krss는 피드 파일만 쓰고 업로드하지 않습니다.
+# R2 업로드 대상 (krss run --publish 일 때만 사용). account_id·access key·secret은 모두
+# 환경변수로 — R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY (R2 대시보드 → 관리 API 토큰 → S3 호환 자격증명).
+# 이 블록을 생략(또는 bucket 비움)하면 krss는 피드 파일만 쓰고 업로드하지 않습니다.
 publish:
-  account_id: "여기에-cloudflare-account-id"
   bucket: krss
 
 sources:

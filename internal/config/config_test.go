@@ -477,7 +477,6 @@ func TestPublish_ParsesCorrectly(t *testing.T) {
 output_dir: /out
 state_dir: /state
 publish:
-  account_id: "abc123"
   bucket: my-bucket
 sources:
   - name: s
@@ -490,52 +489,7 @@ sources:
 `
 	cfg, err := loadFromString(t, src)
 	require.NoError(t, err)
-	assert.Equal(t, "abc123", cfg.Publish.AccountID)
 	assert.Equal(t, "my-bucket", cfg.Publish.Bucket)
-}
-
-// TestPublish_MissingAccountID checks that a publish: block with only bucket errors.
-func TestPublish_MissingAccountID(t *testing.T) {
-	const src = `
-output_dir: /out
-state_dir: /state
-publish:
-  bucket: my-bucket
-sources:
-  - name: s
-    feed:
-      title: "T"
-    type: html_list
-    url: "https://example.com"
-    row: "tr"
-    title: "td"
-`
-	_, err := loadFromString(t, src)
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "publish:")
-	assert.ErrorContains(t, err, "account_id")
-}
-
-// TestPublish_MissingBucket checks that a publish: block with only account_id errors.
-func TestPublish_MissingBucket(t *testing.T) {
-	const src = `
-output_dir: /out
-state_dir: /state
-publish:
-  account_id: "abc123"
-sources:
-  - name: s
-    feed:
-      title: "T"
-    type: html_list
-    url: "https://example.com"
-    row: "tr"
-    title: "td"
-`
-	_, err := loadFromString(t, src)
-	require.Error(t, err)
-	assert.ErrorContains(t, err, "publish:")
-	assert.ErrorContains(t, err, "bucket")
 }
 
 // TestPublish_Absent checks that omitting the publish: block entirely is valid.
@@ -554,8 +508,30 @@ sources:
 `
 	cfg, err := loadFromString(t, src)
 	require.NoError(t, err)
-	assert.Equal(t, "", cfg.Publish.AccountID)
 	assert.Equal(t, "", cfg.Publish.Bucket)
+}
+
+// TestPublish_AccountIDInYAML checks that a publish: block with account_id now errors
+// because KnownFields rejects it (account_id must come from R2_ACCOUNT_ID env var).
+func TestPublish_AccountIDInYAML(t *testing.T) {
+	const src = `
+output_dir: /out
+state_dir: /state
+publish:
+  account_id: "abc123"
+  bucket: my-bucket
+sources:
+  - name: s
+    feed:
+      title: "T"
+    type: html_list
+    url: "https://example.com"
+    row: "tr"
+    title: "td"
+`
+	_, err := loadFromString(t, src)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "account_id")
 }
 
 // TestLinkSpec_BareString verifies that a bare string link parses to {Selector: ...}.

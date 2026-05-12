@@ -36,7 +36,6 @@ output_dir: /var/lib/krss/feeds
 state_dir:  /var/lib/krss/state
 
 publish:
-  account_id: "cloudflare-account-id"
   bucket: "my-r2-bucket"
 
 sources:
@@ -69,6 +68,7 @@ link:
 `--publish` 플래그를 사용하면 S3 호환 API를 통해 피드를 R2에 직접 업로드합니다.
 
 ```sh
+export R2_ACCOUNT_ID=...
 export R2_ACCESS_KEY_ID=...
 export R2_SECRET_ACCESS_KEY=...
 krss run --publish
@@ -83,6 +83,7 @@ Ansible을 사용해 원격 서버에 크로스 컴파일된 바이너리와 sys
 export KRSS_DEPLOY_HOST=server.example.com
 export KRSS_DEPLOY_USER=deploy
 export KRSS_DEPLOY_PATH=/srv/krss
+export R2_ACCOUNT_ID=...
 export R2_ACCESS_KEY_ID=...
 export R2_SECRET_ACCESS_KEY=...
 make deploy

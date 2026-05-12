@@ -9,10 +9,11 @@ User={{ krss_deploy_user }}
 WorkingDirectory={{ krss_deploy_path }}
 # krss 바이너리를 직접 실행합니다. --publish 플래그가 minio-go S3 클라이언트로
 # R2에 직접 업로드합니다 (wrangler / 외부 스크립트 불필요).
-# R2 엔드포인트(account_id)와 버킷 이름은 config.yaml의 publish: 블록에서 읽습니다.
+# 버킷 이름은 config.yaml의 publish: 블록에서 읽고, 엔드포인트·자격증명은 r2.env에서 읽습니다.
 ExecStart={{ krss_deploy_path }}/krss run --publish --config {{ krss_deploy_path }}/config.yaml
-# R2 자격증명: r2.env (0600)에 아래 두 줄을 넣습니다.
-# 플레이북이 R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY 환경변수가 있을 때 자동으로 생성합니다.
+# R2 자격증명: r2.env (0600)에 아래 세 줄을 넣습니다.
+# 플레이북이 R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY 환경변수가 있을 때 자동으로 생성합니다.
+#   R2_ACCOUNT_ID=...
 #   R2_ACCESS_KEY_ID=...
 #   R2_SECRET_ACCESS_KEY=...
 EnvironmentFile=-{{ krss_deploy_path }}/r2.env
