@@ -1,5 +1,5 @@
 [Unit]
-Description=krss — scrape Korean gov announcement sites into RSS feeds and upload to Cloudflare R2
+Description=krss — 한국 정부 공고 사이트를 스크래핑해 RSS 피드를 만들고 Cloudflare R2에 업로드
 After=network-online.target
 Wants=network-online.target
 
@@ -7,16 +7,16 @@ Wants=network-online.target
 Type=oneshot
 User={{ krss_deploy_user }}
 WorkingDirectory={{ krss_deploy_path }}
-# Runs run.sh: `krss run --config $KRSS_CONFIG` then uploads feeds to R2 via wrangler.
+# run.sh 실행: `krss run --config $KRSS_CONFIG` 후 wrangler로 피드를 R2에 업로드.
 ExecStart={{ krss_deploy_path }}/run.sh
 Environment=KRSS_CONFIG={{ krss_deploy_path }}/config.yaml
 Environment=KRSS_BUCKET={{ krss_bucket }}
-# {{ krss_deploy_path }} is on PATH so `krss` and `publish.sh` resolve; add a node
-# bin dir here (or via krss_extra_path) if `wrangler` isn't already on the default PATH.
+# {{ krss_deploy_path }}가 PATH에 있어서 `krss`와 `publish.sh`가 해석됩니다. `wrangler`가 기본 PATH에
+# 없으면 여기에(또는 krss_extra_path로) node bin 디렉토리를 추가하세요.
 Environment=PATH={{ krss_deploy_path }}{{ (':' + krss_extra_path) if krss_extra_path else '' }}:/usr/local/bin:/usr/bin:/bin
-# Loaded if present (created by the playbook only when CLOUDFLARE_API_TOKEN is set):
+# 존재하면 로드됨(플레이북이 CLOUDFLARE_API_TOKEN이 설정됐을 때만 생성):
 EnvironmentFile=-{{ krss_deploy_path }}/wrangler.env
-# For alerting on failure: OnFailure=status-email-user@%n.service (or a webhook unit)
+# 실패 시 알림: OnFailure=status-email-user@%n.service (또는 웹훅 유닛)
 
 [Install]
 WantedBy=multi-user.target

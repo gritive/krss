@@ -1,23 +1,23 @@
 ---
-# Deploy krss to a single Linux host.
+# krss를 리눅스 호스트 하나에 배포합니다.
 #
-# Run via `make deploy` (which cross-compiles bin/krss-linux-amd64 first and
-# passes it as `krss_linux_binary`), or directly:
+# `make deploy`로 실행하거나(먼저 bin/krss-linux-amd64를 크로스 컴파일해서 krss_linux_binary로 넘겨줌),
+# 직접 실행:
 #
 #   ansible-playbook -i "$KRSS_DEPLOY_HOST," -u "$KRSS_DEPLOY_USER" \
 #       -e krss_linux_binary=bin/krss-linux-amd64 deploy/playbook.yml
 #
-# Required environment on the machine running ansible:
-#   KRSS_DEPLOY_HOST   target host (the -i inventory)
-#   KRSS_DEPLOY_USER   ssh user on the target (the -u user); the service runs as this user
-#   KRSS_DEPLOY_PATH   directory on the target to deploy into (binary, scripts, config, state, feeds)
-#   KRSS_BUCKET        Cloudflare R2 bucket name (templated into the systemd unit)
-# Optional:
-#   CLOUDFLARE_API_TOKEN  if set, written to <path>/wrangler.env (0600) and referenced
-#                         by the unit's EnvironmentFile (otherwise rely on `wrangler login`)
+# ansible을 돌리는 머신에 필요한 환경변수:
+#   KRSS_DEPLOY_HOST   타깃 호스트 (-i 인벤토리)
+#   KRSS_DEPLOY_USER   타깃의 ssh 유저 (-u 유저); 서비스도 이 유저로 실행됨
+#   KRSS_DEPLOY_PATH   타깃에서 배포할 디렉토리 (바이너리, 스크립트, 설정, state, feeds)
+#   KRSS_BUCKET        Cloudflare R2 버킷 이름 (systemd 유닛에 템플릿됨)
+# 선택:
+#   CLOUDFLARE_API_TOKEN  설정돼 있으면 <path>/wrangler.env (0600)에 쓰고 유닛의 EnvironmentFile이
+#                         참조함 (없으면 호스트의 `wrangler login`에 의존)
 #
-# Overridable vars (pass with -e or set in the env): krss_install_systemd (default true),
-# krss_oncalendar (default "*-*-* 07:00:00"), krss_extra_path.
+# 오버라이드 가능한 변수(-e 또는 환경변수): krss_install_systemd(기본 true),
+# krss_oncalendar(기본 "*-*-* 07:00:00"), krss_extra_path.
 
 - hosts: all
   gather_facts: false
@@ -28,13 +28,13 @@
     krss_cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') | default('', true) }}"
     krss_install_systemd: true
     krss_oncalendar: "*-*-* 07:00:00"
-    # Extra directories prepended to PATH in the systemd unit (e.g. a node bin dir for wrangler).
+    # systemd 유닛의 PATH 앞에 추가할 디렉토리 (예: wrangler용 node bin 디렉토리).
     krss_extra_path: ""
-    # Path to the cross-compiled binary on the control machine. Set by `make deploy`.
+    # 컨트롤 머신에서 크로스 컴파일된 바이너리 경로. `make deploy`가 설정함.
     krss_linux_binary: "bin/krss-linux-amd64"
 
   tasks:
-    - name: Ensure deploy directories exist
+    - name: 배포 디렉토리 생성
       ansible.builtin.file:
         path: "{{ item }}"
         state: directory
@@ -44,13 +44,13 @@
         - "{{ krss_deploy_path }}/feeds"
         - "{{ krss_deploy_path }}/state"
 
-    - name: Copy krss binary
+    - name: krss 바이너리 복사
       ansible.builtin.copy:
-        src: "{{ krss_linux_binary }}"   # absolute path, set by `make deploy`
+        src: "{{ krss_linux_binary }}"   # 절대 경로, `make deploy`가 설정
         dest: "{{ krss_deploy_path }}/krss"
         mode: "0755"
 
-    - name: Copy run.sh / publish.sh
+    - name: run.sh / publish.sh 복사
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../scripts/{{ item }}"
         dest: "{{ krss_deploy_path }}/{{ item }}"
@@ -59,21 +59,21 @@
         - run.sh
         - publish.sh
 
-    - name: Copy config.yaml
+    - name: config.yaml 복사
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../config.yaml"
         dest: "{{ krss_deploy_path }}/config.yaml"
         mode: "0644"
 
-    - name: Write wrangler.env (only if CLOUDFLARE_API_TOKEN is set)
+    - name: wrangler.env 작성 (CLOUDFLARE_API_TOKEN이 설정된 경우에만)
       ansible.builtin.copy:
         content: "CLOUDFLARE_API_TOKEN={{ krss_cloudflare_api_token }}\n"
         dest: "{{ krss_deploy_path }}/wrangler.env"
         mode: "0600"
       when: krss_cloudflare_api_token | length > 0
 
-    # --- systemd timer (optional; needs root on the target) ---------------
-    - name: Install systemd unit files
+    # --- systemd 타이머 (선택; 타깃에서 root 필요) ---------------------------
+    - name: systemd 유닛 파일 설치
       ansible.builtin.template:
         src: "{{ item }}.j2"
         dest: "/etc/systemd/system/{{ item }}"
@@ -85,10 +85,10 @@
       when: krss_install_systemd | bool
       notify: reload systemd
 
-    - name: Flush handlers (reload systemd before enabling)
+    - name: 핸들러 플러시 (enable 전에 systemd reload)
       ansible.builtin.meta: flush_handlers
 
-    - name: Enable and start krss.timer
+    - name: krss.timer enable + start
       ansible.builtin.systemd:
         name: krss.timer
         enabled: true

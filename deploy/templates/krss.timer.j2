@@ -1,8 +1,8 @@
 [Unit]
-Description=Run krss daily
+Description=krss를 매일 실행
 
 [Timer]
-# Server-local time. For an explicit timezone on systemd >= v252, append it:
+# 서버 로컬 시간. systemd >= v252에서 명시적 타임존을 쓰려면 뒤에 붙이세요:
 #   OnCalendar=*-*-* 07:00:00 Asia/Seoul
 OnCalendar={{ krss_oncalendar }}
 Persistent=true

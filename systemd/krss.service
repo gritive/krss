@@ -1,24 +1,24 @@
 [Unit]
-Description=krss — scrape Korean gov announcement sites into RSS feeds and upload to Cloudflare R2
+Description=krss — 한국 정부 공고 사이트를 스크래핑해 RSS 피드를 만들고 Cloudflare R2에 업로드
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-# ExecStart runs the `krss-run` wrapper script (= scripts/run.sh), which does
-# `krss run --config $KRSS_CONFIG` and then uploads the generated feeds to the
-# $KRSS_BUCKET R2 bucket via wrangler (scripts/publish.sh). The feed output
-# directory is read from `output_dir:` in the config — no need to repeat it here.
+# ExecStart는 `krss-run` 래퍼 스크립트(= scripts/run.sh)를 실행합니다. 이 스크립트가
+# `krss run --config $KRSS_CONFIG`을 돌린 뒤 생성된 피드를 wrangler(scripts/publish.sh)로
+# $KRSS_BUCKET R2 버킷에 업로드합니다. 피드 출력 디렉토리는 설정 파일의 `output_dir:`에서
+# 읽으므로 여기서 다시 적을 필요는 없습니다.
 ExecStart=/usr/local/bin/krss-run
 Environment=KRSS_CONFIG=/etc/krss/config.yaml
 Environment=KRSS_BUCKET=krss
-# wrangler (Node) must be on PATH; adjust to your install (e.g. add a node bin dir)
+# wrangler(Node)가 PATH에 있어야 합니다; 설치 위치에 맞게 조정하세요(예: node bin 디렉토리 추가).
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-# If wrangler auth uses an API token rather than `wrangler login`, prefer an
-# EnvironmentFile with 0600 perms over an inline value:
-# EnvironmentFile=/etc/krss/wrangler.env   # contains: CLOUDFLARE_API_TOKEN=...
+# wrangler 인증을 `wrangler login` 대신 API 토큰으로 한다면, 유닛 파일에 인라인으로 넣지 말고
+# 0600 권한의 EnvironmentFile을 쓰세요:
+# EnvironmentFile=/etc/krss/wrangler.env   # 내용: CLOUDFLARE_API_TOKEN=...
 StateDirectory=krss
-# For alerting on failure, add: OnFailure=status-email-user@%n.service (or a webhook unit)
+# 실패 시 알림: OnFailure=status-email-user@%n.service (또는 웹훅 유닛)
 
 [Install]
 WantedBy=multi-user.target

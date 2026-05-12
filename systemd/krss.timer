@@ -1,8 +1,8 @@
 [Unit]
-Description=Run krss daily
+Description=krss를 매일 실행
 
 [Timer]
-# 07:00 server-local time. For explicit KST on systemd >= v252: "*-*-* 07:00:00 Asia/Seoul"
+# 서버 로컬 시간. systemd >= v252에서 명시적 타임존을 쓰려면: "*-*-* 07:00:00 Asia/Seoul"
 OnCalendar=*-*-* 07:00:00
 Persistent=true
 RandomizedDelaySec=300

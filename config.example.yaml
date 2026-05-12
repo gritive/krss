@@ -1,26 +1,25 @@
-# krss example configuration
-# Copy this file to config.yaml and adjust paths for your environment.
-#   krss validate --config config.yaml          # check the parsed config
-#   krss validate --live   --config config.yaml # also fetch each source and report item counts
+# krss 설정 예시
+# 이 파일을 config.yaml로 복사해서 환경에 맞게 경로 등을 조정하세요.
+#   krss validate --config config.yaml          # 파싱된 설정 확인
+#   krss validate --live   --config config.yaml # 각 소스를 실제로 fetch해서 항목 수 출력
 #
-# The selectors below were verified against the live pages on 2026-05-12.
-# Sites change their markup; if `krss validate --live` reports 0 items for a
-# source, re-inspect that page and update its row/title/date/link selectors.
+# 아래 셀렉터는 2026-05-12 기준 실제 페이지로 검증한 값입니다.
+# 사이트는 마크업을 바꿉니다. `krss validate --live`가 어떤 소스를 0건으로 보고하면
+# 그 페이지를 다시 살펴서 row/title/date/link 셀렉터를 고치세요.
 
-# Directory where krss writes one <name>.xml RSS file per source.
+# krss가 소스별 <name>.xml RSS 파일을 쓰는 디렉토리.
 output_dir: /var/lib/krss/feeds
 
-# Directory where krss keeps per-source JSON state (first-seen timestamps).
+# krss가 소스별 JSON 상태(first-seen 타임스탬프)를 두는 디렉토리.
 state_dir: /var/lib/krss/state
 
 sources:
   # -----------------------------------------------------------------------
-  # kstartup — K-Startup 사업공고 (composite: two category listings merged)
+  # kstartup — K-Startup 사업공고 (composite: 분류 2개 목록을 한 피드로 합침)
   # -----------------------------------------------------------------------
-  # `composite` merges items from all members into one feed, deduplicating by
-  # GUID. Use it when a site splits announcements across several URLs that you
-  # want in a single RSS feed. Each member supplies its own url:; everything
-  # else comes from member_defaults.
+  # `composite`는 모든 멤버의 항목을 GUID로 중복 제거해서 한 피드로 합칩니다. 한 사이트가
+  # 공고를 여러 URL로 쪼개 놓았는데 RSS는 하나로 받고 싶을 때 씁니다. 각 멤버는 자기 url:만
+  # 적으면 되고, 나머지는 전부 member_defaults에서 옵니다.
   - name: kstartup
     type: composite
     feed:
@@ -29,39 +28,37 @@ sources:
       description: "K-Startup 진행 중 사업공고 (창업사업화 / 시설·공간·보육 등)"
 
     member_defaults:
-      # Each announcement is an <li> inside <div id="bizPbancList"><ul>…
+      # 공고 한 건 = <div id="bizPbancList"><ul> 안의 <li> 하나.
       row: "#bizPbancList > ul > li"
 
-      # Title text: <p class="tit"> inside the row.
+      # 제목: 행 안의 <p class="tit">.
       title: ".tit"
 
-      # Link: the row's <a href="javascript:go_view(NNNNN);"> — extract the id
-      # and build the detail-page URL. (`go_view` navigates to ?schM=view&pbancSn=N.)
-      # In YAML single quotes, backslashes are literal, so this is the Go regexp
-      # go_view\((\d+)\).
+      # 링크: 행의 <a href="javascript:go_view(NNNNN);">에서 id를 추출해 상세 페이지 URL을 조립.
+      # (go_view는 ?schM=view&pbancSn=N 으로 이동.) YAML 작은따옴표 안에서는 백슬래시가
+      # 그대로 들어가므로 이 값은 Go 정규식 go_view\((\d+)\) 입니다.
       link:
         selector: ".middle a"
         extract: 'go_view\((\d+)\)'
         template: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?schM=view&pbancSn={1}"
 
-      # No `date:` here on purpose. K-Startup renders the registration date as
-      # "등록일자 2026-05-12" inside a <span>, and krss parses the whole element
-      # text with date_format — it can't strip the "등록일자 " prefix yet. So we
-      # omit date and let krss use the first-seen timestamp as <pubDate>
-      # (the first run stamps everything "now"; later runs stamp only new items).
-      # (Adding a `date_extract` regexp option to pull the date substring is a
-      # planned follow-up; once it exists, set date + date_extract here.)
+      # 여기에 일부러 `date:`를 두지 않았습니다. K-Startup은 등록일을 "등록일자 2026-05-12"처럼
+      # <span> 안에 접두어와 함께 렌더링하는데, krss는 셀렉터에 매치된 엘리먼트의 전체 텍스트를
+      # date_format으로 파싱하므로 "등록일자 " 접두어를 아직 떼내지 못합니다. 그래서 date를 생략하고
+      # first-seen 타임스탬프를 <pubDate>로 씁니다(첫 실행은 전부 "지금"으로 찍고, 이후 실행은 새 항목만
+      # 새 시각으로 찍힘). 매치된 날짜 엘리먼트 텍스트에서 정규식으로 날짜 부분만 뽑는 `date_extract`
+      # 옵션 추가는 예정된 후속 작업입니다 — 그게 생기면 여기에 date + date_extract를 넣으면 됩니다.
 
-      max_pages: 1   # default. K-Startup rarely adds >1 page of new items per day.
-      min_items: 1   # default. 0 rows scraped => treated as breakage, errors out.
+      max_pages: 1   # 기본값. K-Startup이 하루에 1페이지를 넘는 새 공고를 올리는 일은 드뭅니다.
+      min_items: 1   # 기본값. 0행 스크래핑 => 깨짐으로 간주해서 에러.
 
     members:
-      # PBC010 / PBC020 are the two "진행 중 사업공고" category codes.
+      # PBC010 / PBC020 은 "진행 중 사업공고"의 두 분류 코드.
       - url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC010"
       - url: "https://www.k-startup.go.kr/web/contents/bizpbanc-ongoing.do?page=1&pbancClssCd=PBC020"
 
   # -----------------------------------------------------------------------
-  # tips — TIPS 뉴스/공고 (html_list: a single listing page)
+  # tips — TIPS 뉴스/공고 (html_list: 목록 페이지 하나)
   # -----------------------------------------------------------------------
   - name: tips
     type: html_list
@@ -72,32 +69,29 @@ sources:
 
     url: "https://www.jointips.or.kr/bbs/board.php?bo_table=contents"
 
-    # Each post is an <li class="media"> inside <ul id="ulList" class="post-list …">.
+    # 각 글 = <ul id="ulList" class="post-list …"> 안의 <li class="media">.
     row: "#ulList > li.media"
 
-    # Title: <h3 class="media-heading"> inside the row.
+    # 제목: 행 안의 <h3 class="media-heading">.
     title: ".media-heading"
 
-    # Date: the last <span> in <div class="info">…</div> holds e.g. "2026.05.04".
+    # 날짜: <div class="info">…</div>의 마지막 <span>에 "2026.05.04" 같은 값이 있음.
     date: ".info > span:last-child"
     date_format: "2006.01.02"
 
-    # bare-string link selector == {selector: "a", attr: href}. The row's first
-    # <a> is the thumbnail link and carries the same ?bo_table=contents&wr_id=NNN
-    # href as the title link. These hrefs are absolute, so no rewriting is needed;
-    # krss would resolve relative ones against the page URL automatically.
+    # 문자열 형태 link == {selector: "a", attr: href}. 행의 첫 <a>는 썸네일 링크인데 제목 링크와
+    # 같은 ?bo_table=contents&wr_id=NNN href를 가집니다. 이 href는 절대 URL이라 별도 처리가 필요
+    # 없습니다(상대 URL이면 krss가 페이지 URL 기준으로 자동 절대화합니다).
     link: "a"
 
     max_pages: 1
     min_items: 1
 
   # -----------------------------------------------------------------------
-  # Adding more sources: copy a block above, give it a unique `name`, set
-  # `feed:` (title/link/description), pick `type: html_list` (single listing)
-  # or `type: composite` (several URLs → one feed), then fill in row/title/
-  # link (and date/date_format if the page shows a parseable date). Verify
-  # with `krss validate --live`. Candidate sites: 기업마당(bizinfo.go.kr — has
-  # its own RSS), 중소벤처24(smes.go.kr), TIPA(tipa.or.kr), NIPA(nipa.kr),
-  # 중진공(kosmes.or.kr), 창조경제혁신센터(ccei.creativekorea.or.kr), 중소벤처기업부
-  # 사업공고(mss.go.kr/site/smba/ex/bbs/List.do?cbIdx=310).
+  # 소스 추가하기: 위 블록을 복사해서 고유한 `name`을 주고, `feed:`(title/link/description)를 설정한 뒤,
+  # `type: html_list`(목록 하나) 또는 `type: composite`(여러 URL → 한 피드)를 고르고 row/title/link를
+  # (페이지에 파싱 가능한 날짜가 있으면 date/date_format도) 채웁니다. `krss validate --live`로 확인하세요.
+  # 후보 사이트: 기업마당(bizinfo.go.kr — 자체 RSS 있음), 중소벤처24(smes.go.kr), TIPA(tipa.or.kr),
+  # NIPA(nipa.kr), 중진공(kosmes.or.kr), 창조경제혁신센터(ccei.creativekorea.or.kr),
+  # 중소벤처기업부 사업공고(mss.go.kr/site/smba/ex/bbs/List.do?cbIdx=310).
   # -----------------------------------------------------------------------
